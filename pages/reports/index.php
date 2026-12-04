@@ -13,6 +13,7 @@ $defaultFrom = $today->modify('first day of this month')->format('Y-m-d');
 $defaultTo = $today->format('Y-m-d');
 $dateFrom = is_string($_GET['from'] ?? null) ? $_GET['from'] : $defaultFrom;
 $dateTo = is_string($_GET['to'] ?? null) ? $_GET['to'] : $defaultTo;
+$reportType = is_string($_GET['report_type'] ?? null) ? $_GET['report_type'] : 'all';
 $productIdInput = is_string($_GET['product_id'] ?? null) ? trim($_GET['product_id']) : '';
 $selectedProductId = $productIdInput === ''
     ? null
@@ -21,6 +22,12 @@ $exportFormat = is_string($_GET['format'] ?? null) ? $_GET['format'] : '';
 $pageError = '';
 $auditLogError = '';
 $products = [];
+$reportTypes = [
+    'all' => 'Tổng hợp',
+    'inventory' => 'Tồn kho',
+    'movements' => 'Nhập - xuất',
+    'audits' => 'Kiểm kê',
+];
 $report = [
     'summary' => null,
     'warehouse_rows' => [],
@@ -41,6 +48,10 @@ if ($selectedProductId === false) {
 if (!in_array($exportFormat, ['', 'excel', 'pdf'], true)) {
     $pageError = 'Định dạng xuất báo cáo không hợp lệ.';
     $exportFormat = '';
+}
+if (!isset($reportTypes[$reportType])) {
+    $pageError = 'Loại báo cáo không hợp lệ.';
+    $reportType = 'all';
 }
 
 $parseDate = static function (string $value): ?DateTimeImmutable {
@@ -369,15 +380,24 @@ if ($pdo !== null && $pageError === '') {
 $reportLogDetails = [
     'from' => $dateFrom,
     'to' => $dateTo,
+    'report_type' => $reportType,
     'product_id' => $selectedProductId,
     'product_sku' => null,
+    'product_name' => null,
 ];
 foreach ($products as $product) {
     if ($selectedProductId !== null && (int) $product['id'] === (int) $selectedProductId) {
         $reportLogDetails['product_sku'] = $product['sku'];
+        $reportLogDetails['product_name'] = $product['name'];
         break;
     }
 }
+$selectedProductLabel = $reportLogDetails['product_sku'] === null
+    ? ''
+    : $reportLogDetails['product_sku'] . ' · ' . $reportLogDetails['product_name'];
+$includeInventory = in_array($reportType, ['all', 'inventory'], true);
+$includeMovements = in_array($reportType, ['all', 'movements'], true);
+$includeAudits = in_array($reportType, ['all', 'audits'], true);
 
 if ($pdo instanceof PDO && $pageError === '' && $report['summary'] !== null) {
     $auditAction = $exportFormat === ''
@@ -400,83 +420,92 @@ if ($exportFormat === 'excel' && $pageError === '') {
     $spreadsheetRows = [
         ['BÁO CÁO QUẢN TRỊ'],
         ['Từ ngày', $dateFrom, 'Đến ngày', $dateTo],
+        ['Loại báo cáo', $reportTypes[$reportType]],
         ['Mặt hàng', $reportLogDetails['product_sku'] ?? 'Tất cả mặt hàng'],
         [],
-        ['TỒN KHO HIỆN TẠI'],
-        ['Chỉ tiêu', 'Giá trị'],
-        ['SKU đang hoạt động', $report['summary']['active_skus']],
-        ['Vị trí đang có hàng', $report['summary']['stock_positions']],
-        ['Giá trị tồn theo giá vốn', $report['summary']['inventory_value']],
-        ['SKU dưới mức tồn tối thiểu', $report['summary']['low_stock_skus']],
-        ['Lô cận hạn trong 60 ngày', $report['summary']['expiring_lots']],
-        ['Lô quá hạn còn tồn', $report['summary']['overdue_lots']],
-        ['Biên bản chờ Ban Giám đốc', $report['summary']['pending_audits']],
-        [],
-        ['CHỨNG TỪ TRONG KỲ'],
-        ['Loại chứng từ', 'Số lượng / Giá trị'],
-        ['Phiếu nhập đã hoàn tất', $report['period']['received_documents']],
-        ['Phiếu xuất đã hoàn tất', $report['period']['issued_documents']],
-        ['Điều chuyển hoàn tất', $report['period']['completed_transfers']],
-        ['Biên bản đã duyệt', $report['period']['approved_audits']],
-        ['Biên bản bị từ chối', $report['period']['rejected_audits']],
-        ['Giá trị hàng nhập', $report['period']['received_value']],
-        ['Chi phí hàng xuất ước tính', $report['period']['issued_cost_value']],
-        [],
-        ['SỐ CHỨNG TỪ NHẬP / XUẤT THEO NGÀY'],
-        ['Ngày', 'Phiếu nhập', 'Phiếu xuất'],
     ];
-    foreach ($report['daily'] as $row) {
-        $spreadsheetRows[] = [$row['activity_date'], $row['receipt_count'], $row['issue_count']];
+    if ($includeInventory) {
+        array_push(
+            $spreadsheetRows,
+            ['TỒN KHO HIỆN TẠI'],
+            ['Chỉ tiêu', 'Giá trị'],
+            ['SKU đang hoạt động', $report['summary']['active_skus']],
+            ['Vị trí đang có hàng', $report['summary']['stock_positions']],
+            ['Giá trị tồn theo giá vốn', $report['summary']['inventory_value']],
+            ['SKU dưới mức tồn tối thiểu', $report['summary']['low_stock_skus']],
+            ['Lô cận hạn trong 60 ngày', $report['summary']['expiring_lots']],
+            ['Lô quá hạn còn tồn', $report['summary']['overdue_lots']],
+            [],
+            ['GIÁ TRỊ TỒN THEO KHO'],
+            ['Mã kho', 'Tên kho', 'Vị trí', 'SKU', 'Giá trị tồn']
+        );
+        foreach ($report['warehouse_rows'] as $row) {
+            $spreadsheetRows[] = [$row['code'], $row['name'], $row['stock_positions'], $row['sku_count'], $row['stock_value']];
+        }
+        array_push($spreadsheetRows, [], ['MẶT HÀNG DƯỚI MỨC TỒN TỐI THIỂU'], ['SKU', 'Mặt hàng', 'Đơn vị', 'Khả dụng', 'Tối thiểu']);
+        foreach ($report['low_stock'] as $row) {
+            $spreadsheetRows[] = [$row['sku'], $row['name'], $row['unit'], $row['available_quantity'], $row['min_stock']];
+        }
+        array_push($spreadsheetRows, [], ['LÔ CẬN HẠN'], ['SKU', 'Mặt hàng', 'Số lô', 'Hạn dùng', 'Tồn', 'Còn ngày']);
+        foreach ($report['expiring'] as $row) {
+            $spreadsheetRows[] = [$row['sku'], $row['name'], $row['lot_number'], $row['expiry_date'], $row['quantity'], $row['days_remaining']];
+        }
+        array_push($spreadsheetRows, [], ['LÔ QUÁ HẠN'], ['SKU', 'Mặt hàng', 'Số lô', 'Hạn dùng', 'Tồn', 'Quá hạn (ngày)']);
+        foreach ($report['overdue'] as $row) {
+            $spreadsheetRows[] = [$row['sku'], $row['name'], $row['lot_number'], $row['expiry_date'], $row['quantity'], $row['days_overdue']];
+        }
+        array_push($spreadsheetRows, [], ['TOP MẶT HÀNG THEO GIÁ TRỊ TỒN'], ['SKU', 'Mặt hàng', 'Đơn vị', 'Tồn hiện tại', 'Giá trị tồn']);
+        foreach ($report['top_products'] as $row) {
+            $spreadsheetRows[] = [$row['sku'], $row['name'], $row['unit'], $row['quantity'], $row['stock_value']];
+        }
     }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['GIÁ TRỊ TỒN THEO KHO'];
-    $spreadsheetRows[] = ['Mã kho', 'Tên kho', 'Vị trí', 'SKU', 'Giá trị tồn'];
-    foreach ($report['warehouse_rows'] as $row) {
-        $spreadsheetRows[] = [$row['code'], $row['name'], $row['stock_positions'], $row['sku_count'], $row['stock_value']];
+
+    if ($includeMovements) {
+        array_push(
+            $spreadsheetRows,
+            [],
+            ['CHỨNG TỪ TRONG KỲ'],
+            ['Loại chứng từ', 'Số lượng / Giá trị'],
+            ['Phiếu nhập đã hoàn tất', $report['period']['received_documents']],
+            ['Phiếu xuất đã hoàn tất', $report['period']['issued_documents']],
+            ['Điều chuyển hoàn tất', $report['period']['completed_transfers']],
+            ['Giá trị hàng nhập', $report['period']['received_value']],
+            ['Chi phí hàng xuất ước tính', $report['period']['issued_cost_value']],
+            [],
+            ['SỐ CHỨNG TỪ NHẬP / XUẤT THEO NGÀY'],
+            ['Ngày', 'Phiếu nhập', 'Phiếu xuất']
+        );
+        foreach ($report['daily'] as $row) {
+            $spreadsheetRows[] = [$row['activity_date'], $row['receipt_count'], $row['issue_count']];
+        }
+        array_push($spreadsheetRows, [], ['NHẬP / XUẤT THEO MẶT HÀNG'], ['SKU', 'Mặt hàng', 'Đơn vị', 'Đã nhập', 'Đã xuất', 'Giá trị nhập', 'Chi phí xuất ước tính']);
+        foreach ($report['period_movements'] as $row) {
+            $spreadsheetRows[] = [
+                $row['sku'], $row['name'], $row['unit'], $row['received_quantity'],
+                $row['issued_quantity'], $row['received_value'], $row['issued_cost_value'],
+            ];
+        }
+        array_push($spreadsheetRows, [], ['SỔ BIẾN ĐỘNG TỒN KHO'], ['Thời điểm', 'Loại', 'Kho', 'Vị trí', 'SKU', 'Mặt hàng', 'Đơn vị', 'Số lô', 'Trước', 'Thay đổi', 'Sau', 'Chứng từ', 'Người ghi']);
+        foreach ($report['ledger'] as $row) {
+            $spreadsheetRows[] = [
+                $row['created_at'], $row['movement_type'], $row['warehouse_code'], $row['location_code'],
+                $row['sku'], $row['product_name'], $row['unit'], $row['lot_number'],
+                $row['quantity_before'], $row['quantity_delta'], $row['quantity_after'],
+                $row['reference_code'] . ' (' . $row['reference_type'] . ')', $row['actor'] ?? '',
+            ];
+        }
     }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['NHẬP / XUẤT THEO MẶT HÀNG'];
-    $spreadsheetRows[] = ['SKU', 'Mặt hàng', 'Đơn vị', 'Đã nhập', 'Đã xuất', 'Giá trị nhập', 'Chi phí xuất ước tính'];
-    foreach ($report['period_movements'] as $row) {
-        $spreadsheetRows[] = [
-            $row['sku'], $row['name'], $row['unit'], $row['received_quantity'],
-            $row['issued_quantity'], $row['received_value'], $row['issued_cost_value'],
-        ];
-    }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['SỔ BIẾN ĐỘNG TỒN KHO'];
-    $spreadsheetRows[] = ['Thời điểm', 'Loại', 'Kho', 'Vị trí', 'SKU', 'Mặt hàng', 'Đơn vị', 'Số lô', 'Trước', 'Thay đổi', 'Sau', 'Chứng từ', 'Người ghi'];
-    foreach ($report['ledger'] as $row) {
-        $spreadsheetRows[] = [
-            $row['created_at'], $row['movement_type'], $row['warehouse_code'], $row['location_code'],
-            $row['sku'], $row['product_name'], $row['unit'], $row['lot_number'],
-            $row['quantity_before'], $row['quantity_delta'], $row['quantity_after'],
-            $row['reference_code'] . ' (' . $row['reference_type'] . ')', $row['actor'] ?? '',
-        ];
-    }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['MẶT HÀNG DƯỚI MỨC TỒN TỐI THIỂU'];
-    $spreadsheetRows[] = ['SKU', 'Mặt hàng', 'Đơn vị', 'Khả dụng', 'Tối thiểu'];
-    foreach ($report['low_stock'] as $row) {
-        $spreadsheetRows[] = [$row['sku'], $row['name'], $row['unit'], $row['available_quantity'], $row['min_stock']];
-    }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['LÔ CẬN HẠN'];
-    $spreadsheetRows[] = ['SKU', 'Mặt hàng', 'Số lô', 'Hạn dùng', 'Tồn', 'Còn ngày'];
-    foreach ($report['expiring'] as $row) {
-        $spreadsheetRows[] = [$row['sku'], $row['name'], $row['lot_number'], $row['expiry_date'], $row['quantity'], $row['days_remaining']];
-    }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['LÔ QUÁ HẠN'];
-    $spreadsheetRows[] = ['SKU', 'Mặt hàng', 'Số lô', 'Hạn dùng', 'Tồn', 'Quá hạn (ngày)'];
-    foreach ($report['overdue'] as $row) {
-        $spreadsheetRows[] = [$row['sku'], $row['name'], $row['lot_number'], $row['expiry_date'], $row['quantity'], $row['days_overdue']];
-    }
-    $spreadsheetRows[] = [];
-    $spreadsheetRows[] = ['TOP MẶT HÀNG THEO GIÁ TRỊ TỒN'];
-    $spreadsheetRows[] = ['SKU', 'Mặt hàng', 'Đơn vị', 'Tồn hiện tại', 'Giá trị tồn'];
-    foreach ($report['top_products'] as $row) {
-        $spreadsheetRows[] = [$row['sku'], $row['name'], $row['unit'], $row['quantity'], $row['stock_value']];
+
+    if ($includeAudits) {
+        array_push(
+            $spreadsheetRows,
+            [],
+            ['THỐNG KÊ KIỂM KÊ'],
+            ['Trạng thái', 'Số lượng'],
+            ['Biên bản chờ Ban Giám đốc', $report['summary']['pending_audits']],
+            ['Biên bản đã duyệt trong kỳ', $report['period']['approved_audits']],
+            ['Biên bản bị từ chối trong kỳ', $report['period']['rejected_audits']]
+        );
     }
 
     $spreadsheetXml = '<?xml version="1.0" encoding="UTF-8"?>'
@@ -508,11 +537,25 @@ $chartLabels = array_map(static function (array $row): string {
 }, $report['daily']);
 $chartReceipts = array_map('intval', array_column($report['daily'], 'receipt_count'));
 $chartIssues = array_map('intval', array_column($report['daily'], 'issue_count'));
+$productOptions = array_map(static function (array $product): array {
+    return [
+        'label' => $product['sku'] . ' · ' . $product['name'],
+        'id' => (int) $product['id'],
+    ];
+}, $products);
 
 include __DIR__ . '/../../includes/header.php';
 include __DIR__ . '/../../includes/sidebar.php';
 include __DIR__ . '/../../includes/navbar.php';
 ?>
+
+<style>
+    .executive-report[data-report-type="inventory"] [data-report-section]:not([data-report-section="inventory"]),
+    .executive-report[data-report-type="movements"] [data-report-section]:not([data-report-section="movements"]),
+    .executive-report[data-report-type="audits"] [data-report-section]:not([data-report-section="audits"]) {
+        display: none !important;
+    }
+</style>
 
 <div class="page-container">
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 bg-white p-3 rounded-3 border mb-4">
@@ -525,7 +568,12 @@ include __DIR__ . '/../../includes/navbar.php';
                 <i class="fa-solid fa-clock-rotate-left me-1"></i>Tra cứu nhật ký
             </a>
             <?php
-            $exportParameters = ['from' => $dateFrom, 'to' => $dateTo, 'format' => 'excel'];
+            $exportParameters = [
+                'from' => $dateFrom,
+                'to' => $dateTo,
+                'report_type' => $reportType,
+                'format' => 'excel',
+            ];
             if ($selectedProductId !== null) {
                 $exportParameters['product_id'] = (int) $selectedProductId;
             }
@@ -549,8 +597,18 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="alert alert-warning" role="alert"><?= htmlspecialchars($auditLogError, ENT_QUOTES, 'UTF-8') ?></div>
     <?php endif; ?>
 
-    <form method="get" class="card border-0 shadow-sm mb-4 report-filters">
+    <form id="reportFilters" method="get" class="card border-0 shadow-sm mb-4 report-filters">
         <div class="card-body d-flex flex-wrap align-items-end gap-3">
+            <div>
+                <label for="reportType" class="form-label small fw-semibold">Loại báo cáo</label>
+                <select id="reportType" name="report_type" class="form-select form-select-sm">
+                    <?php foreach ($reportTypes as $type => $label): ?>
+                        <option value="<?= htmlspecialchars($type, ENT_QUOTES, 'UTF-8') ?>" <?= $reportType === $type ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($label, ENT_QUOTES, 'UTF-8') ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
             <div>
                 <label for="reportFrom" class="form-label small fw-semibold">Từ ngày</label>
                 <input type="date" id="reportFrom" name="from" class="form-control form-control-sm" value="<?= htmlspecialchars($dateFrom, ENT_QUOTES, 'UTF-8') ?>" required>
@@ -560,38 +618,47 @@ include __DIR__ . '/../../includes/navbar.php';
                 <input type="date" id="reportTo" name="to" class="form-control form-control-sm" value="<?= htmlspecialchars($dateTo, ENT_QUOTES, 'UTF-8') ?>" required>
             </div>
             <div class="flex-grow-1" style="min-width: 260px;">
-                <label for="reportProduct" class="form-label small fw-semibold">Mặt hàng</label>
-                <select id="reportProduct" name="product_id" class="form-select form-select-sm">
-                    <option value="">Tất cả mặt hàng</option>
+                <label for="reportProductSearch" class="form-label small fw-semibold">Tìm kiếm hàng hóa</label>
+                <input
+                    type="search"
+                    id="reportProductSearch"
+                    class="form-control form-control-sm"
+                    list="reportProductOptions"
+                    value="<?= htmlspecialchars($selectedProductLabel, ENT_QUOTES, 'UTF-8') ?>"
+                    placeholder="Nhập mã SKU hoặc tên hàng"
+                    autocomplete="off"
+                    aria-describedby="reportProductHelp"
+                >
+                <datalist id="reportProductOptions">
                     <?php foreach ($products as $product): ?>
-                        <option value="<?= (int) $product['id'] ?>" <?= (int) $selectedProductId === (int) $product['id'] ? 'selected' : '' ?>>
-                            <?= htmlspecialchars($product['sku'] . ' · ' . $product['name'], ENT_QUOTES, 'UTF-8') ?>
-                        </option>
+                        <option value="<?= htmlspecialchars($product['sku'] . ' · ' . $product['name'], ENT_QUOTES, 'UTF-8') ?>"></option>
                     <?php endforeach; ?>
-                </select>
+                </datalist>
+                <input type="hidden" id="reportProductId" name="product_id" value="<?= $selectedProductId === null ? '' : (int) $selectedProductId ?>">
+                <div id="reportProductHelp" class="form-text">Chọn một mặt hàng trong danh sách gợi ý hoặc để trống để xem tất cả.</div>
             </div>
             <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-filter me-1"></i>Xem báo cáo</button>
-            <span class="small text-muted">Có thể lọc theo mặt hàng. Tối đa 366 ngày; tồn kho là ảnh chụp hiện tại.</span>
+            <span class="small text-muted">Tối đa 366 ngày; tồn kho là ảnh chụp hiện tại.</span>
         </div>
     </form>
 
+    <div class="executive-report" data-report-type="<?= htmlspecialchars($reportType, ENT_QUOTES, 'UTF-8') ?>">
     <?php if ($report['summary'] !== null && $report['period'] !== null): ?>
         <?php $summary = $report['summary']; $period = $report['period']; ?>
-        <h6 class="text-uppercase text-muted fw-bold small mb-3">Tồn kho hiện tại</h6>
+        <h6 class="text-uppercase text-muted fw-bold small mb-3" data-report-section="inventory">Tồn kho hiện tại</h6>
         <div class="row g-3 mb-4">
             <?php
             $cards = [
-                ['label' => 'SKU đang hoạt động', 'value' => number_format((int) $summary['active_skus']), 'icon' => 'fa-boxes-stacked', 'color' => 'primary'],
-                ['label' => 'Vị trí đang có hàng', 'value' => number_format((int) $summary['stock_positions']), 'icon' => 'fa-location-dot', 'color' => 'success'],
-                ['label' => 'Giá trị tồn theo giá vốn', 'value' => formatCurrency((float) $summary['inventory_value']), 'icon' => 'fa-coins', 'color' => 'info'],
-                ['label' => 'SKU dưới mức tồn tối thiểu', 'value' => number_format((int) $summary['low_stock_skus']), 'icon' => 'fa-triangle-exclamation', 'color' => 'warning'],
-                ['label' => 'Lô cận hạn trong 60 ngày', 'value' => number_format((int) $summary['expiring_lots']), 'icon' => 'fa-hourglass-half', 'color' => 'danger'],
-                ['label' => 'Lô quá hạn còn tồn', 'value' => number_format((int) $summary['overdue_lots']), 'icon' => 'fa-calendar-xmark', 'color' => 'danger'],
-                ['label' => 'Biên bản chờ Ban Giám đốc', 'value' => number_format((int) $summary['pending_audits']), 'icon' => 'fa-clipboard-check', 'color' => 'secondary'],
+                ['section' => 'inventory', 'label' => 'SKU đang hoạt động', 'value' => number_format((int) $summary['active_skus']), 'icon' => 'fa-boxes-stacked', 'color' => 'primary'],
+                ['section' => 'inventory', 'label' => 'Vị trí đang có hàng', 'value' => number_format((int) $summary['stock_positions']), 'icon' => 'fa-location-dot', 'color' => 'success'],
+                ['section' => 'inventory', 'label' => 'Giá trị tồn theo giá vốn', 'value' => formatCurrency((float) $summary['inventory_value']), 'icon' => 'fa-coins', 'color' => 'info'],
+                ['section' => 'inventory', 'label' => 'SKU dưới mức tồn tối thiểu', 'value' => number_format((int) $summary['low_stock_skus']), 'icon' => 'fa-triangle-exclamation', 'color' => 'warning'],
+                ['section' => 'inventory', 'label' => 'Lô cận hạn trong 60 ngày', 'value' => number_format((int) $summary['expiring_lots']), 'icon' => 'fa-hourglass-half', 'color' => 'danger'],
+                ['section' => 'inventory', 'label' => 'Lô quá hạn còn tồn', 'value' => number_format((int) $summary['overdue_lots']), 'icon' => 'fa-calendar-xmark', 'color' => 'danger'],
             ];
             ?>
             <?php foreach ($cards as $card): ?>
-                <div class="col-sm-6 col-xl-4">
+                <div class="col-sm-6 col-xl-4" data-report-section="<?= htmlspecialchars($card['section'], ENT_QUOTES, 'UTF-8') ?>">
                     <div class="stat-card <?= $card['color'] ?> h-100">
                         <div class="d-flex justify-content-between align-items-start">
                             <div>
@@ -605,22 +672,30 @@ include __DIR__ . '/../../includes/navbar.php';
             <?php endforeach; ?>
         </div>
 
-        <h6 class="text-uppercase text-muted fw-bold small mb-3">
+        <h6 class="text-uppercase text-muted fw-bold small mb-3" data-report-section="audits">Kiểm kê</h6>
+        <div class="row g-3 mb-4">
+            <div class="col-sm-6 col-xl-4" data-report-section="audits">
+                <div class="stat-card secondary h-100">
+                    <div class="stat-label">Biên bản chờ Ban Giám đốc</div>
+                    <div class="stat-value mt-2"><?= number_format((int) $summary['pending_audits']) ?></div>
+                </div>
+            </div>
+        </div>
+
+        <h6 class="text-uppercase text-muted fw-bold small mb-3" data-report-section="movements">
             Chứng từ hoàn tất từ <?= htmlspecialchars(date('d/m/Y', strtotime($dateFrom)), ENT_QUOTES, 'UTF-8') ?>
             đến <?= htmlspecialchars(date('d/m/Y', strtotime($dateTo)), ENT_QUOTES, 'UTF-8') ?>
         </h6>
         <div class="row g-3 mb-4">
             <?php
             $periodCards = [
-                ['label' => 'Phiếu nhập đã hoàn tất', 'value' => $period['received_documents'], 'icon' => 'fa-arrow-down', 'color' => 'primary'],
-                ['label' => 'Phiếu xuất đã hoàn tất', 'value' => $period['issued_documents'], 'icon' => 'fa-arrow-up', 'color' => 'warning'],
-                ['label' => 'Điều chuyển hoàn tất', 'value' => $period['completed_transfers'], 'icon' => 'fa-right-left', 'color' => 'info'],
-                ['label' => 'Biên bản đã duyệt', 'value' => $period['approved_audits'], 'icon' => 'fa-check', 'color' => 'success'],
-                ['label' => 'Biên bản bị từ chối', 'value' => $period['rejected_audits'], 'icon' => 'fa-xmark', 'color' => 'danger'],
+                ['section' => 'movements', 'label' => 'Phiếu nhập đã hoàn tất', 'value' => $period['received_documents'], 'icon' => 'fa-arrow-down', 'color' => 'primary'],
+                ['section' => 'movements', 'label' => 'Phiếu xuất đã hoàn tất', 'value' => $period['issued_documents'], 'icon' => 'fa-arrow-up', 'color' => 'warning'],
+                ['section' => 'movements', 'label' => 'Điều chuyển hoàn tất', 'value' => $period['completed_transfers'], 'icon' => 'fa-right-left', 'color' => 'info'],
             ];
             ?>
             <?php foreach ($periodCards as $card): ?>
-                <div class="col-sm-6 col-xl">
+                <div class="col-sm-6 col-xl" data-report-section="<?= htmlspecialchars($card['section'], ENT_QUOTES, 'UTF-8') ?>">
                     <div class="card border-0 shadow-sm h-100"><div class="card-body">
                         <div class="small text-muted"><?= htmlspecialchars($card['label'], ENT_QUOTES, 'UTF-8') ?></div>
                         <div class="fs-3 fw-bold text-<?= $card['color'] ?> mt-2">
@@ -630,22 +705,37 @@ include __DIR__ . '/../../includes/navbar.php';
                 </div>
             <?php endforeach; ?>
         </div>
+        <h6 class="text-uppercase text-muted fw-bold small mb-3" data-report-section="audits">Kết quả kiểm kê trong kỳ</h6>
+        <div class="row g-3 mb-4">
+            <div class="col-sm-6 col-xl" data-report-section="audits">
+                <div class="card border-0 shadow-sm h-100"><div class="card-body">
+                    <div class="small text-muted">Biên bản đã duyệt trong kỳ</div>
+                    <div class="fs-3 fw-bold text-success mt-2"><?= number_format((int) $period['approved_audits']) ?></div>
+                </div></div>
+            </div>
+            <div class="col-sm-6 col-xl" data-report-section="audits">
+                <div class="card border-0 shadow-sm h-100"><div class="card-body">
+                    <div class="small text-muted">Biên bản bị từ chối trong kỳ</div>
+                    <div class="fs-3 fw-bold text-danger mt-2"><?= number_format((int) $period['rejected_audits']) ?></div>
+                </div></div>
+            </div>
+        </div>
         <?php if ((int) $period['received_documents'] === 0
             && (int) $period['issued_documents'] === 0
             && (int) $period['completed_transfers'] === 0): ?>
-            <div class="alert alert-info" role="status">
+            <div class="alert alert-info" role="status" data-report-section="movements">
                 Kỳ này chưa có phiếu nhập, xuất hoặc điều chuyển đã hoàn tất được lưu trong database.
                 Các biểu mẫu nhập/xuất hiện chưa ghi giao dịch thật; vì vậy những chỉ số này là 0, không phải dữ liệu ước đoán.
             </div>
         <?php endif; ?>
         <div class="row g-3 mb-4">
-            <div class="col-md-6">
+            <div class="col-md-6" data-report-section="movements">
                 <div class="card border-0 shadow-sm h-100"><div class="card-body">
                     <div class="small text-muted">Giá trị hàng nhập theo đơn giá trên phiếu</div>
                     <div class="fs-4 fw-bold text-primary mt-2"><?= formatCurrency((float) $period['received_value']) ?></div>
                 </div></div>
             </div>
-            <div class="col-md-6">
+            <div class="col-md-6" data-report-section="movements">
                 <div class="card border-0 shadow-sm h-100"><div class="card-body">
                     <div class="small text-muted">Giá trị hàng xuất ước tính theo giá vốn hiện tại</div>
                     <div class="fs-4 fw-bold text-warning mt-2"><?= formatCurrency((float) $period['issued_cost_value']) ?></div>
@@ -654,7 +744,7 @@ include __DIR__ . '/../../includes/navbar.php';
         </div>
 
         <div class="row g-3 mb-4">
-            <div class="col-xl-7">
+            <div class="col-xl-7" data-report-section="movements">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-header bg-white fw-bold">Số chứng từ nhập/xuất theo ngày</div>
                     <div class="card-body">
@@ -667,7 +757,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     </div>
                 </div>
             </div>
-            <div class="col-xl-5">
+            <div class="col-xl-5" data-report-section="inventory">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-header bg-white fw-bold">Giá trị tồn theo kho (giá vốn)</div>
                     <div class="table-responsive">
@@ -692,7 +782,7 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
         </div>
 
-        <div class="card border-0 shadow-sm mb-4">
+        <div class="card border-0 shadow-sm mb-4" data-report-section="movements">
             <div class="card-header bg-white fw-bold">Nhập / xuất theo mặt hàng trong kỳ</div>
             <div class="table-responsive">
                 <table class="table table-sm table-hover align-middle mb-0">
@@ -716,7 +806,7 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
         </div>
 
-        <div class="card border-0 shadow-sm mb-4">
+        <div class="card border-0 shadow-sm mb-4" data-report-section="movements">
             <div class="card-header bg-white fw-bold">Sổ biến động tồn kho (tối đa 250 dòng trong kỳ)</div>
             <div class="table-responsive">
                 <table class="table table-sm table-hover align-middle mb-0">
@@ -742,7 +832,7 @@ include __DIR__ . '/../../includes/navbar.php';
         </div>
 
         <div class="row g-3 mb-4">
-            <div class="col-xl-6">
+            <div class="col-xl-6" data-report-section="inventory">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-header bg-white fw-bold">SKU dưới mức tồn tối thiểu</div>
                     <div class="table-responsive">
@@ -758,7 +848,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     </div>
                 </div>
             </div>
-            <div class="col-xl-6">
+            <div class="col-xl-6" data-report-section="inventory">
                 <div class="card border-0 shadow-sm h-100">
                     <div class="card-header bg-white fw-bold">Lô hàng cận hạn (60 ngày)</div>
                     <div class="table-responsive">
@@ -776,7 +866,7 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
         </div>
 
-        <div class="card border-0 shadow-sm mb-4">
+        <div class="card border-0 shadow-sm mb-4" data-report-section="inventory">
             <div class="card-header bg-white fw-bold text-danger">Lô đã quá hạn nhưng vẫn còn tồn</div>
             <div class="table-responsive">
                 <table class="table table-sm table-hover align-middle mb-0">
@@ -798,7 +888,7 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
         </div>
 
-        <div class="card border-0 shadow-sm mb-4">
+        <div class="card border-0 shadow-sm mb-4" data-report-section="inventory">
             <div class="card-header bg-white fw-bold">Top mặt hàng theo giá trị tồn</div>
             <div class="table-responsive">
                 <table class="table table-sm table-hover mb-0">
@@ -813,7 +903,46 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
         </div>
     <?php endif; ?>
+    </div>
 </div>
+
+<script>
+    (function () {
+        const form = document.getElementById('reportFilters');
+        const productSearch = document.getElementById('reportProductSearch');
+        const productId = document.getElementById('reportProductId');
+        const productOptions = new Map(
+            <?= json_encode($productOptions, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>
+                .map(function (product) {
+                    return [product.label.toLocaleLowerCase('vi'), String(product.id)];
+                })
+        );
+
+        function validateProductSelection() {
+            const value = productSearch.value.trim();
+            if (value === '') {
+                productId.value = '';
+                productSearch.setCustomValidity('');
+                return true;
+            }
+
+            const matchingId = productOptions.get(value.toLocaleLowerCase('vi'));
+            productId.value = matchingId || '';
+            productSearch.setCustomValidity(
+                matchingId ? '' : 'Hãy chọn một mặt hàng trong danh sách gợi ý.'
+            );
+            return Boolean(matchingId);
+        }
+
+        productSearch.addEventListener('input', validateProductSelection);
+        form.addEventListener('submit', function (event) {
+            if (!validateProductSelection()) {
+                event.preventDefault();
+                productSearch.reportValidity();
+            }
+        });
+    }());
+</script>
 
 <?php if ($report['daily'] !== []): ?>
     <script>
