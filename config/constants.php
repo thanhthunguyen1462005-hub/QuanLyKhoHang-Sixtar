@@ -4,8 +4,60 @@
  * Bao gồm 9 Vai trò (Actors), 11 Kho chuẩn FR-02, Trạng thái chứng từ FR-19
  */
 
-// Đường dẫn Base URL (chạy trực tiếp trên XAMPP localhost/QuanLyKhoHang)
-define('BASE_URL', '/QuanLyKhoHang');
+// Tự động nhận diện Base URL theo thư mục triển khai (vd: /QuanLyKhoHang-Sixtar, /QuanLyKhoHang, hoặc '' ở root)
+function detectBaseUrl(): string
+{
+    $projectRoot = realpath(dirname(__DIR__)) ?: dirname(__DIR__);
+    $projectRootNorm = rtrim(str_replace('\\', '/', $projectRoot), '/');
+    $caseInsensitive = DIRECTORY_SEPARATOR === '\\';
+
+    $docRootRaw = $_SERVER['DOCUMENT_ROOT'] ?? '';
+    if ($docRootRaw !== '') {
+        $docRoot = realpath($docRootRaw) ?: $docRootRaw;
+        $docRootNorm = rtrim(str_replace('\\', '/', $docRoot), '/');
+
+        if ($docRootNorm !== '') {
+            $matchesRoot = $caseInsensitive
+                ? stripos($projectRootNorm, $docRootNorm) === 0
+                : strpos($projectRootNorm, $docRootNorm) === 0;
+
+            if ($matchesRoot) {
+                $relative = substr($projectRootNorm, strlen($docRootNorm));
+                if ($relative === '' || $relative[0] === '/') {
+                    if ($relative === '') {
+                        return '';
+                    }
+                    $segments = array_map('rawurlencode', array_filter(explode('/', $relative), static fn($s) => $s !== ''));
+                    return '/' . implode('/', $segments);
+                }
+            }
+        }
+    }
+
+    $scriptFilename = $_SERVER['SCRIPT_FILENAME'] ?? '';
+    $scriptName = $_SERVER['SCRIPT_NAME'] ?? '';
+    if ($scriptFilename !== '' && $scriptName !== '') {
+        $scriptReal = realpath($scriptFilename) ?: $scriptFilename;
+        $scriptRealNorm = str_replace('\\', '/', $scriptReal);
+        $matchesProject = $caseInsensitive
+            ? stripos($scriptRealNorm, $projectRootNorm . '/') === 0
+            : strpos($scriptRealNorm, $projectRootNorm . '/') === 0;
+
+        if ($matchesProject) {
+            $relScript = substr($scriptRealNorm, strlen($projectRootNorm));
+            $scriptNameNorm = str_replace('\\', '/', $scriptName);
+            if (strlen($scriptNameNorm) >= strlen($relScript)
+                && substr_compare($scriptNameNorm, $relScript, -strlen($relScript), strlen($relScript), $caseInsensitive) === 0
+            ) {
+                return rtrim(substr($scriptNameNorm, 0, -strlen($relScript)), '/');
+            }
+        }
+    }
+
+    return '/' . rawurlencode(basename($projectRoot));
+}
+
+define('BASE_URL', detectBaseUrl());
 define('APP_NAME', 'Coca-Cola WMS');
 define('APP_VERSION', '1.0.0');
 

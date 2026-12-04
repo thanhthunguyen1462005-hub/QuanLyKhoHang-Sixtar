@@ -4,6 +4,8 @@
 -- Tương thích MySQL / MariaDB (XAMPP)
 -- ==============================================================================
 
+SET NAMES utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS `quanlykhohang_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE `quanlykhohang_db`;
 
@@ -33,6 +35,7 @@ DROP TABLE IF EXISTS `qc_criterion_results`;
 DROP TABLE IF EXISTS `qc_criteria`;
 DROP TABLE IF EXISTS `qc_requests`;
 DROP TABLE IF EXISTS `qc_inspections`;
+DROP TABLE IF EXISTS `sales_order_inventory_reservations`;
 DROP TABLE IF EXISTS `sales_order_items`;
 DROP TABLE IF EXISTS `sales_orders`;
 DROP TABLE IF EXISTS `material_request_items`;
@@ -52,8 +55,8 @@ DROP TABLE IF EXISTS `categories`;
 DROP TABLE IF EXISTS `suppliers`;
 DROP TABLE IF EXISTS `customers`;
 DROP TABLE IF EXISTS `department_permissions`;
-DROP TABLE IF EXISTS `workshops`;
 DROP TABLE IF EXISTS `users`;
+DROP TABLE IF EXISTS `workshops`;
 DROP TABLE IF EXISTS `roles`;
 
 SET FOREIGN_KEY_CHECKS = 1;
