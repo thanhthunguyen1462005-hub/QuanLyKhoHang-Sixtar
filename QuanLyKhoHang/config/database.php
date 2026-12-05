@@ -1,0 +1,92 @@
+<?php
+/**
+ * Hệ Thống Quản Lý Kho Hàng Nhà Máy (Industrial WMS)
+ * Cấu hình kết nối Cơ sở dữ liệu MySQL qua PDO
+ *
+ * Thứ tự ưu tiên cấu hình:
+ *   1. Biến môi trường (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS, DB_CHARSET, DB_SSL_CA, DB_SSL_VERIFY)
+ *   2. File cục bộ không commit lên Git: config/database.local.php (xem mẫu config/database.local.example.php)
+ *   3. Mặc định XAMPP local (localhost:3306, user root, không mật khẩu, DB quanlykhohang_db)
+ */
+
+$localDbConfigPath = __DIR__ . '/database.local.php';
+$localDbConfig = [];
+if (is_file($localDbConfigPath)) {
+    $loaded = require $localDbConfigPath;
+    if (is_array($loaded)) {
+        $localDbConfig = $loaded;
+    }
+}
+
+$resolveDbSetting = static function (string $envKey, string $localKey, $default) use ($localDbConfig) {
+    $envVal = getenv($envKey);
+    if ($envVal !== false && $envVal !== '') {
+        return $envVal;
+    }
+    if (array_key_exists($localKey, $localDbConfig) && $localDbConfig[$localKey] !== null) {
+        return $localDbConfig[$localKey];
+    }
+    return $default;
+};
+
+define('DB_HOST', (string) $resolveDbSetting('DB_HOST', 'host', 'localhost'));
+define('DB_USER', (string) $resolveDbSetting('DB_USER', 'user', 'root'));
+define('DB_PASS', (string) $resolveDbSetting('DB_PASS', 'pass', ''));
+define('DB_NAME', (string) $resolveDbSetting('DB_NAME', 'dbname', 'quanlykhohang_db'));
+define('DB_PORT', (int) $resolveDbSetting('DB_PORT', 'port', 3306));
+define('DB_CHARSET', (string) $resolveDbSetting('DB_CHARSET', 'charset', 'utf8mb4'));
+
+$rawSslCa = $resolveDbSetting('DB_SSL_CA', 'ssl_ca', '');
+$resolvedSslCa = '';
+if (is_string($rawSslCa) && trim($rawSslCa) !== '') {
+    $trimmedCa = trim($rawSslCa);
+    $isAbsolute = str_starts_with($trimmedCa, '/')
+        || str_starts_with($trimmedCa, '\\')
+        || (strlen($trimmedCa) >= 2 && $trimmedCa[1] === ':');
+    $resolvedSslCa = $isAbsolute ? $trimmedCa : (__DIR__ . DIRECTORY_SEPARATOR . $trimmedCa);
+}
+
+$rawSslVerify = $resolveDbSetting('DB_SSL_VERIFY', 'ssl_verify', true);
+$resolvedSslVerify = is_bool($rawSslVerify)
+    ? $rawSslVerify
+    : !in_array(strtolower((string) $rawSslVerify), ['0', 'false', 'no', 'off'], true);
+
+define('DB_SSL_CA', $resolvedSslCa);
+define('DB_SSL_VERIFY', $resolvedSslVerify);
+define('DB_CONNECT_TIMEOUT', max(1, (int) $resolveDbSetting('DB_CONNECT_TIMEOUT', 'connect_timeout', 5)));
+
+class Database {
+    private static ?PDO $instance = null;
+
+    public static function getConnection(): ?PDO {
+        if (self::$instance === null) {
+            try {
+                $dsn = "mysql:host=" . DB_HOST . ";port=" . DB_PORT . ";dbname=" . DB_NAME . ";charset=" . DB_CHARSET;
+                $options = [
+                    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                    PDO::ATTR_EMULATE_PREPARES   => false,
+                    PDO::ATTR_TIMEOUT            => DB_CONNECT_TIMEOUT,
+                ];
+
+                if (DB_SSL_CA !== '') {
+                    if (!is_file(DB_SSL_CA)) {
+                        error_log("Database SSL CA file not found: " . DB_SSL_CA);
+                    } elseif (defined('PDO::MYSQL_ATTR_SSL_CA')) {
+                        $options[PDO::MYSQL_ATTR_SSL_CA] = DB_SSL_CA;
+                        if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
+                            $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = DB_SSL_VERIFY;
+                        }
+                    }
+                }
+
+                self::$instance = new PDO($dsn, DB_USER, DB_PASS, $options);
+            } catch (PDOException $e) {
+                // Ghi nhận lỗi nhưng không crash nếu nhóm chưa kịp import DB
+                error_log("Database connection failed: " . $e->getMessage());
+                return null;
+            }
+        }
+        return self::$instance;
+    }
+}

@@ -1,0 +1,5 @@
+database/quanlykhohang_db.sql
+config/database.local.php
+config/*.pem
+*.docx
+.github/modernize/
