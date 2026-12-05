@@ -57,10 +57,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $requestQuery->execute(['id' => $requestId]);
             $request = $requestQuery->fetch();
-            if ($request === false || $request['status'] !== 'PENDING_APPROVAL'
+            if (
+                $request === false || $request['status'] !== 'PENDING_APPROVAL'
                 || $request['result'] !== 'PASSED' && $request['result'] !== 'PARTIAL'
                 || $request['approval_status'] !== 'APPROVED'
-                || (float) $request['passed_quantity'] <= 0) {
+                || (float) $request['passed_quantity'] <= 0
+            ) {
                 throw new DomainException('Yêu cầu nhập thành phẩm chưa QC đạt hoặc đã được xử lý.');
             }
             $update = $pdo->prepare(
@@ -97,9 +99,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $receipt = $receiptQuery->fetch();
         $expectedType = $isRaw ? 'RAW_MATERIAL' : 'FINISHED_GOODS';
         $isDefectiveReturn = !$isRaw && $receipt !== false && $receipt['receipt_type'] === 'DEFECTIVE_RETURN';
-        if ($receipt === false
+        if (
+            $receipt === false
             || ($receipt['receipt_type'] !== $expectedType && !$isDefectiveReturn)
-            || $receipt['status'] !== 'PENDING') {
+            || $receipt['status'] !== 'PENDING'
+        ) {
             throw new DomainException('Phiếu nhập không còn ở trạng thái chờ duyệt hoặc không thuộc phân hệ này.');
         }
 
@@ -169,9 +173,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $qcQuery->execute(['id' => $receipt['qc_inspection_id']]);
             $qc = $qcQuery->fetch();
             $requiredQcType = $isRaw ? 'INCOMING_MATERIAL' : ($isDefectiveReturn ? 'CUSTOMER_RETURN' : 'PRODUCTION_OUTPUT');
-            if ($qc === false || $qc['inspection_type'] !== $requiredQcType
+            if (
+                $qc === false || $qc['inspection_type'] !== $requiredQcType
                 || !in_array($qc['result'], ['PASSED', 'PARTIAL'], true)
-                || $qc['approval_status'] !== 'APPROVED') {
+                || $qc['approval_status'] !== 'APPROVED'
+            ) {
                 throw new DomainException('Biên bản QA/QC chưa đạt hoặc chưa được phê duyệt.');
             }
             $requestId = null;
@@ -190,10 +196,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
                 $requestQuery->execute(['qc_id' => $receipt['qc_inspection_id']]);
                 $request = $requestQuery->fetch();
-                if ($request === false || $request['status'] !== 'RECEIPT_CREATED'
+                if (
+                    $request === false || $request['status'] !== 'RECEIPT_CREATED'
                     || (int) $request['warehouse_id'] !== (int) $receipt['warehouse_id']
                     || $request['po_code'] !== $receipt['reference_doc']
-                    || $qc['reference_code'] !== $request['po_code']) {
+                    || $qc['reference_code'] !== $request['po_code']
+                ) {
                     throw new DomainException('Phiếu không khớp yêu cầu nhập, PO hoặc kho đã được chỉ định.');
                 }
                 $requestId = (int) $request['id'];
@@ -206,9 +214,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
                 $returnQuery->execute(['record_code' => $receipt['reference_doc']]);
                 $returnRecord = $returnQuery->fetch();
-                if ($returnRecord === false || $returnRecord['status'] !== 'QC_DONE'
+                if (
+                    $returnRecord === false || $returnRecord['status'] !== 'QC_DONE'
                     || $returnRecord['source_type'] !== 'CUSTOMER_RETURN'
-                    || (int) $returnRecord['qc_inspection_id'] !== (int) $qc['id']) {
+                    || (int) $returnRecord['qc_inspection_id'] !== (int) $qc['id']
+                ) {
                     throw new DomainException('Phiếu tái nhập không khớp hồ sơ hàng khách trả hoặc biên bản QC.');
                 }
                 $defectiveReturnId = (int) $returnRecord['id'];
@@ -221,9 +231,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
                 $requestQuery->execute(['qc_id' => $receipt['qc_inspection_id']]);
                 $request = $requestQuery->fetch();
-                if ($request === false || $request['status'] !== 'RECEIPT_CREATED'
+                if (
+                    $request === false || $request['status'] !== 'RECEIPT_CREATED'
                     || (int) $request['warehouse_id'] !== (int) $receipt['warehouse_id']
-                    || !in_array($qc['reference_code'], [$request['request_code']], true)) {
+                    || !in_array($qc['reference_code'], [$request['request_code']], true)
+                ) {
                     throw new DomainException('Phiếu không khớp yêu cầu nhập thành phẩm, QC hoặc kho được chỉ định.');
                 }
                 $requestId = (int) $request['id'];
@@ -246,8 +258,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
                     $salesOrderQuery->execute(['order_code' => $productionOrderCode]);
                     $productionOrder = $salesOrderQuery->fetch();
-                    if ($productionOrder === false || $productionOrder['status'] !== 'APPROVED'
-                        || (int) $productionOrder['approved_warehouse_id'] !== (int) $receipt['warehouse_id']) {
+                    if (
+                        $productionOrder === false || $productionOrder['status'] !== 'APPROVED'
+                        || (int) $productionOrder['approved_warehouse_id'] !== (int) $receipt['warehouse_id']
+                    ) {
                         throw new DomainException('Đơn bán của kế hoạch không còn được duyệt hoặc không khớp kho nhập.');
                     }
                     $productionOrderId = (int) $productionOrder['id'];
@@ -272,13 +286,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $totalQuantity = 0.0;
             foreach ($items as $item) {
-                if ($item['product_type'] !== $expectedType || $item['qc_status'] !== 'PASSED'
+                if (
+                    $item['product_type'] !== $expectedType || $item['qc_status'] !== 'PASSED'
                     || (int) $item['location_warehouse_id'] !== (int) $receipt['warehouse_id']
-                    || (int) $item['location_status'] !== 1 || (float) $item['quantity'] <= 0) {
+                    || (int) $item['location_status'] !== 1 || (float) $item['quantity'] <= 0
+                ) {
                     throw new DomainException('Có dòng hàng sai loại, chưa đạt QC hoặc vị trí không thuộc kho nhập.');
                 }
-                if (!$isRaw && !$isDefectiveReturn && ((int) $item['product_id'] !== (int) $request['product_id']
-                    || (int) $item['lot_id'] !== (int) $request['lot_id'])) {
+                if (
+                    !$isRaw && !$isDefectiveReturn && ((int) $item['product_id'] !== (int) $request['product_id']
+                        || (int) $item['lot_id'] !== (int) $request['lot_id'])
+                ) {
                     throw new DomainException('Dòng hàng không khớp sản phẩm/lô của yêu cầu sản xuất.');
                 }
                 $totalQuantity += (float) $item['quantity'];
@@ -292,14 +310,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             foreach ($items as $item) {
                 $change = adjustInventoryStock(
-                    $pdo, (int) $receipt['warehouse_id'], (int) $item['location_id'],
-                    (int) $item['product_id'], (int) $item['lot_id'], (float) $item['quantity']
+                    $pdo,
+                    (int) $receipt['warehouse_id'],
+                    (int) $item['location_id'],
+                    (int) $item['product_id'],
+                    (int) $item['lot_id'],
+                    (float) $item['quantity']
                 );
                 recordStockMovement(
-                    $pdo, 'RECEIPT', (int) $receipt['warehouse_id'], (int) $item['location_id'],
-                    (int) $item['product_id'], (int) $item['lot_id'], $change['before'],
-                    $change['after'], 'STOCK_RECEIPT', (int) $receiptId,
-                    $receipt['receipt_code'], $receipt['notes']
+                    $pdo,
+                    'RECEIPT',
+                    (int) $receipt['warehouse_id'],
+                    (int) $item['location_id'],
+                    (int) $item['product_id'],
+                    (int) $item['lot_id'],
+                    $change['before'],
+                    $change['after'],
+                    'STOCK_RECEIPT',
+                    (int) $receiptId,
+                    $receipt['receipt_code'],
+                    $receipt['notes']
                 );
                 if ($productionOrderId !== null) {
                     $salesItemQuery = $pdo->prepare(
@@ -388,11 +418,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         (defective_return_id, disposition, quantity, document_type, document_code, created_by)
                      VALUES (:return_id, 'RESTOCK_GOODS', :quantity, 'RECEIPT', :document_code, :created_by)"
                 )->execute([
-                    'return_id' => $defectiveReturnId,
-                    'quantity' => $totalQuantity,
-                    'document_code' => $receipt['receipt_code'],
-                    'created_by' => currentUser()['id'],
-                ]);
+                            'return_id' => $defectiveReturnId,
+                            'quantity' => $totalQuantity,
+                            'document_code' => $receipt['receipt_code'],
+                            'created_by' => currentUser()['id'],
+                        ]);
                 $summaryQuery = $pdo->prepare(
                     'SELECT COUNT(DISTINCT disposition), MIN(disposition)
                      FROM defective_return_dispositions WHERE defective_return_id = :id'
@@ -463,12 +493,16 @@ if ($pdo !== null) {
         $receipts = $pdo->query($receiptSql)->fetchAll();
         if ($isRaw) {
             $pendingRequests = $pdo->query(
-                "SELECT r.id, r.request_code, po.po_code, q.qc_code, w.code AS warehouse_code
+                "SELECT r.id, r.request_code, po.po_code, q.qc_code, w.code AS warehouse_code,
+                        s.name AS supplier_name, r.created_at, r.status
                  FROM raw_material_inbound_requests r
                  JOIN purchase_orders po ON po.id = r.po_id
                  JOIN qc_inspections q ON q.id = r.qc_inspection_id
                  JOIN warehouses w ON w.id = r.warehouse_id
+                 LEFT JOIN suppliers s ON s.id = po.supplier_id
                  WHERE r.status = 'WAITING_RECEIPT' AND po.status = 'APPROVED_FOR_RECEIPT'
+                   AND r.assigned_by IS NOT NULL AND w.type = 'RAW_MATERIAL'
+                   AND w.status = 'ACTIVE' AND w.is_audit_locked = 0
                    AND q.approval_status = 'APPROVED' AND q.result IN ('PASSED', 'PARTIAL')
                  ORDER BY r.created_at, r.id"
             )->fetchAll();
@@ -507,81 +541,178 @@ include __DIR__ . '/../../includes/navbar.php';
 ?>
 <div class="page-container">
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
-        <div><h4 class="fw-bold mb-1"><i class="fa-solid fa-truck-ramp-box text-primary me-2"></i><?= wmsEsc($pageTitle) ?></h4>
-            <p class="text-muted mb-0">Chỉ lô đạt QA/QC hoặc hàng khách trả được phép tái nhập mới vào tồn kho khi Quản lý kho duyệt.</p></div>
-        <?php if ($isRaw && $canCreate): ?><a href="<?= BASE_URL ?>/pages/receipts/?type=raw#pending" class="btn btn-primary"><i class="fa-solid fa-file-circle-plus me-1"></i>Chọn yêu cầu nhập</a><?php endif; ?>
+        <div>
+            <h4 class="fw-bold mb-1"><i
+                    class="fa-solid fa-truck-ramp-box text-primary me-2"></i><?= wmsEsc($pageTitle) ?></h4>
+            <p class="text-muted mb-0">
+                <?= $isRaw ? 'Phiếu nhập nguyên liệu mới cập nhật tồn kho ngay khi Nhân viên kho xác nhận. Phiếu chờ duyệt cũ vẫn xử lý theo quy trình trước đây.' : 'Chỉ lô đạt QA/QC hoặc hàng khách trả được phép tái nhập mới vào tồn kho khi Quản lý kho duyệt.' ?>
+            </p>
+        </div>
+        <?php if ($isRaw && $canCreate): ?><a href="<?= BASE_URL ?>/pages/receipts/?type=raw#pending"
+                class="btn btn-primary"><i class="fa-solid fa-file-circle-plus me-1"></i>Chọn yêu cầu
+                nhập</a><?php endif; ?>
     </div>
-    <?php if ($flash): ?><div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
-    <?php if ($pageError): ?><div class="alert alert-danger"><?= wmsEsc($pageError) ?></div><?php endif; ?>
+    <?php if ($flash): ?>
+        <div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
+    <?php if ($pageError): ?>
+        <div class="alert alert-danger"><?= wmsEsc($pageError) ?></div><?php endif; ?>
     <?php if ($isRaw && $canCreate && $pendingRequests !== []): ?>
-        <div class="card border-0 shadow-sm mb-4" id="pending"><div class="card-header bg-white fw-bold">Yêu cầu nguyên liệu đã được chỉ định kho, chờ lập phiếu</div>
-            <div class="table-responsive"><table class="table mb-0"><thead><tr><th>Yêu cầu</th><th>PO</th><th>QC</th><th>Kho</th><th></th></tr></thead><tbody>
-            <?php foreach ($pendingRequests as $request): ?><tr><td><?= wmsEsc($request['request_code']) ?></td><td><?= wmsEsc($request['po_code']) ?></td><td><?= wmsEsc($request['qc_code']) ?></td><td><?= wmsEsc($request['warehouse_code']) ?></td><td><a class="btn btn-sm btn-outline-primary" href="<?= BASE_URL ?>/pages/receipts/create.php?request_id=<?= (int) $request['id'] ?>">Lập phiếu</a></td></tr><?php endforeach; ?>
-            </tbody></table></div>
+        <div class="card border-0 shadow-sm mb-4" id="pending">
+            <div class="card-header bg-white fw-bold">Yêu cầu nguyên liệu đã được chỉ định kho, chờ lập phiếu</div>
+            <div class="table-responsive">
+                <table class="table mb-0">
+                    <thead>
+                        <tr>
+                            <th>Mã yêu cầu</th>
+                            <th>Mã đơn mua hàng</th>
+                            <th>Nhà cung cấp</th>
+                            <th>Ngày yêu cầu</th>
+                            <th>QC</th>
+                            <th>Kho nhập</th>
+                            <th>Trạng thái</th>
+                            <th>Thao tác</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($pendingRequests as $request): ?>
+                            <tr>
+                                <td><?= wmsEsc($request['request_code']) ?></td>
+                                <td><?= wmsEsc($request['po_code']) ?></td>
+                                <td><?= wmsEsc($request['supplier_name']) ?></td>
+                                <td><?= wmsEsc($request['created_at']) ?></td>
+                                <td><?= wmsEsc($request['qc_code']) ?></td>
+                                <td><?= wmsEsc($request['warehouse_code']) ?></td>
+                                <td><span class="badge text-bg-info">Đã duyệt, chờ nhập</span></td>
+                                <td><a class="btn btn-sm btn-outline-primary"
+                                        href="<?= BASE_URL ?>/pages/receipts/create.php?request_id=<?= (int) $request['id'] ?>">Lập
+                                        phiếu</a></td>
+                            </tr><?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
         </div>
     <?php endif; ?>
     <?php if (!$isRaw): ?>
-        <div class="alert alert-info">Nhánh thành phẩm: báo cáo lô tại xưởng → QA/QC đầu ra → Quản lý kho chỉ định kho → thủ kho lập phiếu nhập → Quản lý kho duyệt ghi tồn. Thành phẩm chỉ được giữ cho SO liên kết sau khi phiếu nhập được duyệt.</div>
+        <div class="alert alert-info">Nhánh thành phẩm: báo cáo lô tại xưởng → QA/QC đầu ra → Quản lý kho chỉ định kho → thủ
+            kho lập phiếu nhập → Quản lý kho duyệt ghi tồn. Thành phẩm chỉ được giữ cho SO liên kết sau khi phiếu nhập được
+            duyệt.</div>
         <?php if ($finishedInboundRequests !== []): ?>
             <div class="card border-0 shadow-sm mb-4">
                 <div class="card-header bg-white fw-bold">Yêu cầu nhập thành phẩm từ kế hoạch sản xuất</div>
                 <div class="table-responsive">
                     <table class="table table-hover align-middle mb-0">
-                        <thead class="table-light"><tr><th>Yêu cầu</th><th>Kế hoạch / SO</th><th>Thành phẩm / lô</th><th>QC đạt / tổng</th><th>Kho</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
-                        <tbody>
-                        <?php foreach ($finishedInboundRequests as $request): ?>
+                        <thead class="table-light">
                             <tr>
-                                <td><?= wmsEsc($request['request_code']) ?></td>
-                                <td><?= wmsEsc($request['plan_code']) ?><div class="small text-muted"><?= wmsEsc($request['order_code'] ?? 'Kế hoạch thường') ?></div></td>
-                                <td><?= wmsEsc($request['sku'] . ' · ' . $request['product_name']) ?><div class="small text-muted"><?= wmsEsc($request['lot_number']) ?></div></td>
-                                <td><?= number_format((float) ($request['passed_quantity'] ?? 0), 3, ',', '.') ?> / <?= number_format((float) $request['requested_quantity'], 3, ',', '.') ?></td>
-                                <td><?= wmsEsc($request['warehouse_code'] ?? 'Chưa chỉ định') ?></td>
-                                <td><?= wmsEsc($request['status']) ?></td>
-                                <td class="text-nowrap">
-                                    <?php if ($canApprove && $request['status'] === 'PENDING_APPROVAL'): ?>
-                                        <form method="post" class="d-flex gap-1">
-                                            <?= csrfField() ?>
-                                            <input type="hidden" name="action" value="assign_finished">
-                                            <input type="hidden" name="inbound_request_id" value="<?= (int) $request['id'] ?>">
-                                            <select class="form-select form-select-sm" name="warehouse_id" required>
-                                                <option value="">Kho thành phẩm</option>
-                                                <?php foreach ($finishedWarehouses as $warehouse): ?>
-                                                    <option value="<?= (int) $warehouse['id'] ?>"><?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?></option>
-                                                <?php endforeach; ?>
-                                            </select>
-                                            <button class="btn btn-sm btn-success">Chỉ định kho</button>
-                                        </form>
-                                    <?php elseif ($canCreate && $request['status'] === 'WAITING_RECEIPT'): ?>
-                                        <a class="btn btn-sm btn-outline-primary" href="<?= BASE_URL ?>/pages/receipts/finished.php?request_id=<?= (int) $request['id'] ?>">Lập phiếu nhập</a>
-                                    <?php elseif ($request['status'] === 'RECEIPT_CREATED'): ?>
-                                        <span class="small text-muted">Chờ Quản lý kho duyệt</span>
-                                    <?php else: ?>—<?php endif; ?>
-                                </td>
+                                <th>Yêu cầu</th>
+                                <th>Kế hoạch / SO</th>
+                                <th>Thành phẩm / lô</th>
+                                <th>QC đạt / tổng</th>
+                                <th>Kho</th>
+                                <th>Trạng thái</th>
+                                <th>Thao tác</th>
                             </tr>
-                        <?php endforeach; ?>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($finishedInboundRequests as $request): ?>
+                                <tr>
+                                    <td><?= wmsEsc($request['request_code']) ?></td>
+                                    <td><?= wmsEsc($request['plan_code']) ?>
+                                        <div class="small text-muted"><?= wmsEsc($request['order_code'] ?? 'Kế hoạch thường') ?>
+                                        </div>
+                                    </td>
+                                    <td><?= wmsEsc($request['sku'] . ' · ' . $request['product_name']) ?>
+                                        <div class="small text-muted"><?= wmsEsc($request['lot_number']) ?></div>
+                                    </td>
+                                    <td><?= number_format((float) ($request['passed_quantity'] ?? 0), 3, ',', '.') ?> /
+                                        <?= number_format((float) $request['requested_quantity'], 3, ',', '.') ?></td>
+                                    <td><?= wmsEsc($request['warehouse_code'] ?? 'Chưa chỉ định') ?></td>
+                                    <td><?= wmsEsc($request['status']) ?></td>
+                                    <td class="text-nowrap">
+                                        <?php if ($canApprove && $request['status'] === 'PENDING_APPROVAL'): ?>
+                                            <form method="post" class="d-flex gap-1">
+                                                <?= csrfField() ?>
+                                                <input type="hidden" name="action" value="assign_finished">
+                                                <input type="hidden" name="inbound_request_id" value="<?= (int) $request['id'] ?>">
+                                                <select class="form-select form-select-sm" name="warehouse_id" required>
+                                                    <option value="">Kho thành phẩm</option>
+                                                    <?php foreach ($finishedWarehouses as $warehouse): ?>
+                                                        <option value="<?= (int) $warehouse['id'] ?>">
+                                                            <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?></option>
+                                                    <?php endforeach; ?>
+                                                </select>
+                                                <button class="btn btn-sm btn-success">Chỉ định kho</button>
+                                            </form>
+                                        <?php elseif ($canCreate && $request['status'] === 'WAITING_RECEIPT'): ?>
+                                            <a class="btn btn-sm btn-outline-primary"
+                                                href="<?= BASE_URL ?>/pages/receipts/finished.php?request_id=<?= (int) $request['id'] ?>">Lập
+                                                phiếu nhập</a>
+                                        <?php elseif ($request['status'] === 'RECEIPT_CREATED'): ?>
+                                            <span class="small text-muted">Chờ Quản lý kho duyệt</span>
+                                        <?php else: ?>—<?php endif; ?>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
                         </tbody>
                     </table>
                 </div>
             </div>
         <?php else: ?>
-            <div class="card border-0 shadow-sm mb-4"><div class="card-body text-center text-muted">Chưa có yêu cầu nhập thành phẩm từ sản xuất.</div></div>
+            <div class="card border-0 shadow-sm mb-4">
+                <div class="card-body text-center text-muted">Chưa có yêu cầu nhập thành phẩm từ sản xuất.</div>
+            </div>
         <?php endif; ?>
     <?php endif; ?>
-    <div class="table-responsive bg-white border rounded shadow-sm"><table class="table table-hover align-middle mb-0">
-        <thead class="table-light"><tr><th>Mã phiếu</th><th>Chứng từ</th><th>QC</th><th>Kho</th><th>Hàng / lô / lượng</th><th>Người lập</th><th>Trạng thái</th><th>Ngày</th><th>Thao tác</th></tr></thead><tbody>
-        <?php foreach ($receipts as $receipt): ?><tr>
-            <td class="fw-semibold"><?= wmsEsc($receipt['receipt_code']) ?></td><td><?= wmsEsc($receipt['reference_doc']) ?></td>
-            <td><?= wmsEsc($receipt['qc_code'] ?? '—') ?></td><td><?= wmsEsc($receipt['warehouse_code']) ?></td>
-            <td><?= wmsEsc($receipt['item_summary'] ?? '—') ?></td><td><?= wmsEsc($receipt['creator']) ?></td>
-            <td><span class="badge text-bg-<?= $receipt['status'] === 'RECEIVED' ? 'success' : ($receipt['status'] === 'PENDING' ? 'warning' : 'secondary') ?>"><?= wmsEsc($receipt['status']) ?></span></td>
-            <td><?= wmsEsc($receipt['created_at']) ?></td><td class="text-nowrap">
-                <?php if ($canApprove && $receipt['status'] === 'PENDING'): ?>
-                    <form method="post" class="d-inline" onsubmit="return confirm('Duyệt phiếu, tăng tồn và ghi sổ?')"><?= csrfField() ?><input type="hidden" name="receipt_id" value="<?= (int) $receipt['id'] ?>"><button class="btn btn-sm btn-success" name="action" value="approve">Duyệt & nhập</button></form>
-                    <?php if ($isRaw || $receipt['receipt_type'] === 'DEFECTIVE_RETURN'): ?><form method="post" class="d-inline" onsubmit="const r=prompt('Lý do từ chối:'); if(!r)return false; this.reason.value=r; return true;"><?= csrfField() ?><input type="hidden" name="receipt_id" value="<?= (int) $receipt['id'] ?>"><input type="hidden" name="reason"><button class="btn btn-sm btn-outline-danger" name="action" value="reject">Từ chối</button></form><?php endif; ?>
-                <?php else: ?>—<?php endif; ?>
-            </td>
-        </tr><?php endforeach; ?>
-        <?php if ($receipts === []): ?><tr><td colspan="9" class="text-center text-muted py-4">Chưa có phiếu nhập trong phân hệ này.</td></tr><?php endif; ?>
-        </tbody></table></div>
+    <div class="table-responsive bg-white border rounded shadow-sm">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Mã phiếu</th>
+                    <th>Chứng từ</th>
+                    <th>QC</th>
+                    <th>Kho</th>
+                    <th>Hàng / lô / lượng</th>
+                    <th>Người lập</th>
+                    <th>Trạng thái</th>
+                    <th>Ngày</th>
+                    <th>Thao tác</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($receipts as $receipt): ?>
+                    <tr>
+                        <td class="fw-semibold"><?= wmsEsc($receipt['receipt_code']) ?></td>
+                        <td><?= wmsEsc($receipt['reference_doc']) ?></td>
+                        <td><?= wmsEsc($receipt['qc_code'] ?? '—') ?></td>
+                        <td><?= wmsEsc($receipt['warehouse_code']) ?></td>
+                        <td><?= wmsEsc($receipt['item_summary'] ?? '—') ?></td>
+                        <td><?= wmsEsc($receipt['creator']) ?></td>
+                        <td><span
+                                class="badge text-bg-<?= $receipt['status'] === 'RECEIVED' ? 'success' : ($receipt['status'] === 'PENDING' ? 'warning' : 'secondary') ?>"><?= wmsEsc($receipt['status']) ?></span>
+                        </td>
+                        <td><?= wmsEsc($receipt['created_at']) ?></td>
+                        <td class="text-nowrap">
+                            <?php if ($canApprove && $receipt['status'] === 'PENDING'): ?>
+                                <form method="post" class="d-inline"
+                                    onsubmit="return confirm('Duyệt phiếu, tăng tồn và ghi sổ?')"><?= csrfField() ?><input
+                                        type="hidden" name="receipt_id" value="<?= (int) $receipt['id'] ?>"><button
+                                        class="btn btn-sm btn-success" name="action" value="approve">Duyệt & nhập</button>
+                                </form>
+                                <?php if ($isRaw || $receipt['receipt_type'] === 'DEFECTIVE_RETURN'): ?>
+                                    <form method="post" class="d-inline"
+                                        onsubmit="const r=prompt('Lý do từ chối:'); if(!r)return false; this.reason.value=r; return true;">
+                                        <?= csrfField() ?><input type="hidden" name="receipt_id"
+                                            value="<?= (int) $receipt['id'] ?>"><input type="hidden" name="reason"><button
+                                            class="btn btn-sm btn-outline-danger" name="action" value="reject">Từ chối</button>
+                                    </form><?php endif; ?>
+                            <?php else: ?>—<?php endif; ?>
+                        </td>
+                    </tr><?php endforeach; ?>
+                <?php if ($receipts === []): ?>
+                    <tr>
+                        <td colspan="9" class="text-center text-muted py-4">Chưa có phiếu nhập trong phân hệ này.</td>
+                    </tr><?php endif; ?>
+            </tbody>
+        </table>
+    </div>
 </div>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

@@ -1,343 +1,307 @@
 <?php
+
 require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/raw_receipt_helpers.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
-function reply($code, $success, $message)
+function reply($code, $success, $message, $receiptCode = null)
 {
     http_response_code($code);
 
     echo json_encode([
         'success' => $success,
-        'message' => $message
+        'message' => $message,
+        'receipt_code' => $receiptCode
     ], JSON_UNESCAPED_UNICODE);
 
     exit;
 }
 
+
+// 1. Kiểm tra quyền truy cập
+
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     reply(405, false, 'Chỉ chấp nhận POST.');
 }
 
-$user = currentUser();
-
-if (!$user || !hasRole(ROLE_STAFF)) {
-    reply(403, false, 'Chỉ Nhân viên kho/Thủ kho được lập phiếu nhập. Quản lý kho duyệt phiếu.');
+if (!currentUser() || !hasRole(ROLE_STAFF)) {
+    reply(
+        403,
+        false,
+        'Chỉ Nhân viên kho được lập phiếu nhập nguyên liệu.'
+    );
 }
 
 if (!isValidCsrfToken($_POST['csrf_token'] ?? null)) {
-    reply(403, false, 'Phiên bảo mật không hợp lệ. Hãy tải lại trang.');
+    reply(
+        403,
+        false,
+        'Phiên bảo mật không hợp lệ. Hãy tải lại trang.'
+    );
 }
 
-$userId = (int) ($user['id'] ?? 0);
 
-$requestId = filter_input(
-    INPUT_POST,
-    'request_id',
-    FILTER_VALIDATE_INT
+// 2. Tiếp nhận dữ liệu từ giao diện
+
+$requestId = filter_var(
+    $_POST['request_id'] ?? null,
+    FILTER_VALIDATE_INT,
+    ['options' => ['min_range' => 1]]
 );
 
-$selectedLots = $_POST['selected_lots'] ?? [];
-$locations = $_POST['locations'] ?? [];
-$notes = trim((string) ($_POST['notes'] ?? ''));
-if (mb_strlen($notes, 'UTF-8') > 1000) {
-    reply(422, false, 'Ghi chú không được vượt quá 1.000 ký tự.');
-}
+$quantities = $_POST['quantities'] ?? null;
+$locations = $_POST['locations'] ?? null;
+$remainingAtOpen = $_POST['remaining_at_open'] ?? null;
+
+$notes = is_string($_POST['notes'] ?? null)
+    ? trim($_POST['notes'])
+    : '';
 
 if (
-    !$userId ||
-    !$requestId ||
-    !is_array($selectedLots) ||
-    !is_array($locations) ||
-    count($selectedLots) === 0
+    !$requestId
+    || !is_array($quantities)
+    || !is_array($locations)
+    || !is_array($remainingAtOpen)
+    || mb_strlen($notes, 'UTF-8') > 1000
 ) {
-    reply(422, false, 'Dữ liệu nhập kho không hợp lệ.');
+    reply(
+        422,
+        false,
+        'Dữ liệu nhập kho không hợp lệ hoặc ghi chú quá dài.'
+    );
 }
 
-// Chuẩn hóa và chống gửi lặp số lô
-$selectedIds = [];
 
-foreach ($selectedLots as $value) {
-    if (
-        !is_scalar($value) ||
-        !ctype_digit((string) $value) ||
-        (int) $value <= 0
-    ) {
-        reply(422, false, 'Số lô không hợp lệ.');
-    }
-
-    $selectedIds[] = (int) $value;
-}
-
-if (count($selectedIds) !== count(array_unique($selectedIds))) {
-    reply(422, false, 'Có số lô được chọn trùng.');
-}
+// 3. Kết nối cơ sở dữ liệu
 
 $pdo = Database::getConnection();
-if (!$pdo instanceof PDO) {
-    reply(503, false, 'Không thể kết nối cơ sở dữ liệu.');
+
+if (!$pdo) {
+    reply(
+        503,
+        false,
+        'Không thể kết nối cơ sở dữ liệu. Vui lòng thử lại.'
+    );
 }
 
 try {
+
     $pdo->beginTransaction();
 
-    // 1. Khóa yêu cầu để tránh nhập trùng
-    $stmt = $pdo->prepare("
-        SELECT
-            r.*,
-            po.po_code,
-            po.status AS po_status,
-            po.supplier_id,
-            q.inspection_type,
-            q.reference_code,
-            q.result,
-            q.approval_status,
-            q.passed_quantity
-        FROM raw_material_inbound_requests r
-        JOIN purchase_orders po ON po.id = r.po_id
-        JOIN qc_inspections q ON q.id = r.qc_inspection_id
-        WHERE r.id = ?
-        FOR UPDATE
-    ");
 
-    $stmt->execute([$requestId]);
-    $request = $stmt->fetch(PDO::FETCH_ASSOC);
+    // 4. Kiểm tra yêu cầu nhập kho và kết quả QC
 
-    if (!$request) {
-        throw new RuntimeException(
-            'Không tìm thấy yêu cầu nhập kho.'
-        );
-    }
+    $r = rawReceiptRequest($pdo, $requestId, true);
 
-    if ($request['status'] !== 'WAITING_RECEIPT') {
-        throw new RuntimeException(
-            'Yêu cầu đã được xử lý hoặc không còn chờ nhập.'
-        );
-    }
+    $lots = rawReceiptLots($pdo, $r, true);
 
-    if ($request['po_status'] !== 'APPROVED_FOR_RECEIPT') {
-        throw new RuntimeException(
-            'Đơn mua hàng chưa đủ điều kiện nhập.'
-        );
-    }
-
-    if (
-        $request['approval_status'] !== 'APPROVED' ||
-        $request['inspection_type'] !== 'INCOMING_MATERIAL' ||
-        $request['reference_code'] !== $request['po_code'] ||
-        !in_array(
-            $request['result'],
-            ['PASSED', 'PARTIAL'],
-            true
-        )
-    ) {
-        throw new RuntimeException(
-            'Biên bản QC chưa được phê duyệt hợp lệ.'
-        );
-    }
-
-    if (empty($request['assigned_by'])) {
-        throw new RuntimeException(
-            'Quản lý kho chưa chỉ định kho nhập.'
-        );
-    }
-
-    // 2. Kiểm tra kho đã chỉ định
-    $stmt = $pdo->prepare("
-        SELECT id
-        FROM warehouses
-        WHERE id = ?
-          AND type = 'RAW_MATERIAL'
-          AND status = 'ACTIVE'
-    ");
-
-    $stmt->execute([$request['warehouse_id']]);
-
-    if (!$stmt->fetchColumn()) {
-        throw new RuntimeException(
-            'Kho nguyên liệu không hợp lệ.'
-        );
-    }
-
-    // 3. Chặn nhập trùng biên bản QC
-    $stmt = $pdo->prepare("
-        SELECT id
-        FROM stock_receipts
-        WHERE qc_inspection_id = ?
-          AND status <> 'REJECTED'
-        LIMIT 1
-    ");
-
-    $stmt->execute([$request['qc_inspection_id']]);
-
-    if ($stmt->fetchColumn()) {
-        throw new RuntimeException(
-            'Biên bản QC này đã có phiếu nhập kho.'
-        );
-    }
-
-    // 4. Lấy toàn bộ lô từ QC và đơn mua
-    $stmt = $pdo->prepare("
-        SELECT
-            d.lot_id,
-            d.passed_qty,
-            d.qc_result,
-            l.lot_number,
-            l.product_id,
-            l.supplier_id,
-            l.qc_status AS lot_qc_status,
-            p.type AS product_type,
-            COALESCE(pi.unit_price, 0) AS unit_price
-        FROM raw_material_qc_lot_details d
-        JOIN product_lots l ON l.id = d.lot_id
-        JOIN products p ON p.id = l.product_id
-        JOIN po_items pi
-          ON pi.po_id = ?
-         AND pi.product_id = l.product_id
-        WHERE d.qc_inspection_id = ?
-        FOR UPDATE
-    ");
-
-    $stmt->execute([
-        $request['po_id'],
-        $request['qc_inspection_id']
-    ]);
-
-    $qcLots = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    if (!$qcLots) {
-        throw new RuntimeException(
-            'Không có số lô trong biên bản QC.'
-        );
-    }
-
-    $allowed = [];
-    $qcTotal = 0;
-
-    foreach ($qcLots as $lot) {
-        $lotId = (int) $lot['lot_id'];
-
-        if ($lot['product_type'] !== 'RAW_MATERIAL') {
-            throw new RuntimeException(
-                'Có sản phẩm không phải nguyên liệu.'
-            );
-        }
-
-        if (
-            $lot['supplier_id'] !== null &&
-            (int) $lot['supplier_id'] !==
-            (int) $request['supplier_id']
-        ) {
-            throw new RuntimeException(
-                'Nhà cung cấp của lô không khớp đơn mua.'
-            );
-        }
-
-        if (isset($allowed[$lotId])) {
-            throw new RuntimeException(
-                'Chi tiết QC có số lô trùng.'
-            );
-        }
-
-        $allowed[$lotId] = $lot;
-
-        if ($lot['qc_result'] === 'PASSED') {
-            $qcTotal += (float) $lot['passed_qty'];
-        }
-    }
-
-    if ($qcTotal > (float) $request['passed_quantity']) {
-        throw new RuntimeException(
-            'Tổng số lượng theo lô vượt kết quả QC.'
-        );
-    }
-
-    // 5. Kiểm tra các lô nhân viên chọn
     $items = [];
+    $differences = [];
+    $allowed = [];
+    $hasDifference = false;
 
-    $checkLocation = $pdo->prepare("
-        SELECT id
-        FROM warehouse_locations
-        WHERE id = ?
-          AND warehouse_id = ?
-          AND status = 1
-    ");
 
-    foreach ($selectedIds as $lotId) {
-        if (!isset($allowed[$lotId])) {
-            throw new RuntimeException(
-                'Số lô không thuộc biên bản QC.'
+    // Không cho lập tiếp phiếu cho yêu cầu đã nhập trước đó
+
+    foreach ($lots as $lot) {
+
+        if ((float) $lot['received'] > 0) {
+            throw new DomainException(
+                'Yêu cầu này đã được lập phiếu nhập kho.'
             );
         }
 
-        $lot = $allowed[$lotId];
+        if ($lot['remaining'] > 0) {
+            $allowed[(int) $lot['lot_id']] = $lot;
+        }
 
-        if (
-            $lot['qc_result'] !== 'PASSED' ||
-            $lot['lot_qc_status'] !== 'PASSED'
-        ) {
-            throw new RuntimeException(
-                'Lô ' . $lot['lot_number'] .
-                ' chưa đạt QC.'
+    }
+
+    if (!$allowed) {
+        throw new DomainException(
+            'Không còn lô nguyên liệu được phép nhập.'
+        );
+    }
+
+    foreach ($quantities as $id => $value) {
+
+        if (!isset($allowed[$id])) {
+            throw new DomainException(
+                'Lô nhập không thuộc phạm vi yêu cầu.'
             );
         }
 
-        // SỐ LƯỢNG TỰ LẤY TỪ QC
-        // KHÔNG LẤY SỐ LƯỢNG TỪ FORM
-        $quantity = (float) $lot['passed_qty'];
+    }
 
-        if ($quantity <= 0) {
-            throw new RuntimeException(
-                'Số lượng QC của lô không hợp lệ.'
-            );
-        }
 
-        $locationId = filter_var(
-            $locations[$lotId] ?? null,
-            FILTER_VALIDATE_INT
+    // 5. Kiểm tra số lượng thực nhập theo từng lô
+
+    foreach ($allowed as $id => $lot) {
+
+        $snapshot = rawReceiptQty(
+            $remainingAtOpen[$id] ?? null
         );
 
-        if (!$locationId) {
-            throw new RuntimeException(
-                'Chưa chọn vị trí cho lô ' .
-                $lot['lot_number']
+        if (
+            $snapshot === null
+            || abs($snapshot - $lot['remaining']) > 0.0005
+        ) {
+            throw new DomainException(
+                'Số lượng được phép nhập đã thay đổi. Vui lòng tải lại trang.'
             );
         }
 
-        $checkLocation->execute([
-            $locationId,
-            $request['warehouse_id']
-        ]);
+        $qty = rawReceiptQty(
+            $quantities[$id] ?? null
+        );
 
-        if (!$checkLocation->fetchColumn()) {
-            throw new RuntimeException(
-                'Vị trí của lô ' . $lot['lot_number'] .
-                ' không thuộc kho được chỉ định.'
+        if (
+            $qty === null
+            || $qty > $lot['remaining'] + 0.0005
+        ) {
+            throw new DomainException(
+                'Số lượng thực nhập không hợp lệ tại lô '
+                . $lot['lot_number'] . '.'
+            );
+        }
+
+
+        // Tính và ghi nhận chênh lệch
+
+        $difference = round(
+            $qty - $lot['remaining'],
+            3
+        );
+
+        if ($difference < 0) {
+            $hasDifference = true;
+        }
+
+        $differences[] = [
+            'lot' => $lot['lot_number'],
+            'allowed' => $lot['remaining'],
+            'actual' => $qty,
+            'difference' => $difference,
+            'unit' => $lot['unit']
+        ];
+
+
+        // Không cộng tồn kho đối với lô thực nhập bằng 0
+
+        if ($qty === 0.0) {
+            continue;
+        }
+
+        $loc = filter_var(
+            $locations[$id] ?? null,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+
+        if (!$loc) {
+            throw new DomainException(
+                'Vui lòng lựa chọn vị trí lưu trữ cho lô '
+                . $lot['lot_number'] . '.'
             );
         }
 
         $items[] = [
             'product_id' => (int) $lot['product_id'],
-            'lot_id' => $lotId,
-            'location_id' => $locationId,
-            'quantity' => $quantity,
-            'unit_price' => $lot['unit_price']
+            'lot_id' => $id,
+            'location_id' => $loc,
+            'quantity' => $qty,
+            'unit' => $lot['unit']
         ];
+
     }
 
     if (!$items) {
-        throw new RuntimeException(
-            'Chưa chọn lô nguyên liệu để nhập.'
+        throw new DomainException(
+            'Số lượng thực nhập không hợp lệ: tổng thực nhập phải lớn hơn 0.'
         );
     }
 
-    // 6. Tạo phiếu nhập
-    $receiptCode = 'PN-NVL-' .
-        date('YmdHis') . '-' .
-        strtoupper(bin2hex(random_bytes(3)));
 
-    $stmt = $pdo->prepare("
+    // 6. Kiểm tra vị trí lưu trữ và sức chứa
+
+    rawReceiptCheckLocations(
+        $pdo,
+        (int) $r['warehouse_id'],
+        $items
+    );
+
+
+    // 7. Kiểm tra số lượng của đơn mua hàng
+
+    $po = $pdo->prepare("
+        SELECT
+            id,
+            product_id,
+            ordered_qty,
+            received_qty,
+            unit_price
+
+        FROM po_items
+
+        WHERE po_id = ?
+
+        ORDER BY id
+
+        FOR UPDATE
+    ");
+
+    $po->execute([$r['po_id']]);
+
+    $poLines = [];
+
+    foreach ($po->fetchAll() as $line) {
+
+        $pid = (int) $line['product_id'];
+
+        if (isset($poLines[$pid])) {
+            throw new DomainException(
+                'PO có dòng nguyên liệu trùng, cần kiểm tra lại.'
+            );
+        }
+
+        $poLines[$pid] = $line;
+
+    }
+
+    $byProduct = [];
+
+    foreach ($items as $item) {
+
+        $byProduct[$item['product_id']] =
+            ($byProduct[$item['product_id']] ?? 0)
+            + $item['quantity'];
+
+    }
+
+    foreach ($byProduct as $pid => $qty) {
+
+        if (
+            !isset($poLines[$pid])
+            || $qty >
+            (float) $poLines[$pid]['ordered_qty']
+            - (float) $poLines[$pid]['received_qty']
+            + 0.0005
+        ) {
+            throw new DomainException(
+                'Số lượng nhập vượt phần còn lại của đơn mua hàng.'
+            );
+        }
+
+    }
+
+
+    // 8. Tạo phiếu nhập kho nguyên liệu
+
+    $receiptCode = generateDocCode('PN-NVL');
+
+    $insert = $pdo->prepare("
         INSERT INTO stock_receipts (
             receipt_code,
             receipt_type,
@@ -346,8 +310,10 @@ try {
             warehouse_id,
             created_by,
             status,
+            receipt_date,
             notes
         )
+
         VALUES (
             ?,
             'RAW_MATERIAL',
@@ -355,23 +321,26 @@ try {
             ?,
             ?,
             ?,
-            'PENDING',
+            'RECEIVED',
+            NOW(),
             ?
         )
     ");
 
-    $stmt->execute([
+    $insert->execute([
         $receiptCode,
-        $request['po_code'],
-        $request['qc_inspection_id'],
-        $request['warehouse_id'],
-        $userId,
+        $r['po_code'],
+        $r['qc_inspection_id'],
+        $r['warehouse_id'],
+        currentUser()['id'],
         $notes
     ]);
 
     $receiptId = (int) $pdo->lastInsertId();
 
-    // 7. Lưu nhiều nguyên liệu, nhiều số lô
+
+    // 9. Lưu chi tiết phiếu nhập kho
+
     $insertItem = $pdo->prepare("
         INSERT INTO stock_receipt_items (
             stock_receipt_id,
@@ -381,60 +350,213 @@ try {
             quantity,
             unit_price
         )
+
         VALUES (?, ?, ?, ?, ?, ?)
     ");
 
     foreach ($items as $item) {
+
         $insertItem->execute([
             $receiptId,
             $item['product_id'],
             $item['lot_id'],
             $item['location_id'],
             $item['quantity'],
-            $item['unit_price']
+            $poLines[$item['product_id']]['unit_price']
         ]);
+
+
+        // 10. Chỉ cập nhật tồn kho theo số lượng thực nhập
+
+        $change = adjustInventoryStock(
+            $pdo,
+            (int) $r['warehouse_id'],
+            $item['location_id'],
+            $item['product_id'],
+            $item['lot_id'],
+            $item['quantity']
+        );
+
+
+        // 11. Ghi nhận lịch sử biến động tồn kho
+
+        recordStockMovement(
+            $pdo,
+            'RECEIPT',
+            (int) $r['warehouse_id'],
+            $item['location_id'],
+            $item['product_id'],
+            $item['lot_id'],
+            $change['before'],
+            $change['after'],
+            'STOCK_RECEIPT',
+            $receiptId,
+            $receiptCode,
+            $notes
+        );
 
     }
 
-    // Chưa cập nhật tồn kho hoặc số lượng đã nhận; Quản lý kho sẽ ghi nhận
-    // các giao dịch này cùng lúc phê duyệt phiếu.
-    $stmt = $pdo->prepare("
-        UPDATE raw_material_inbound_requests
-        SET status = 'RECEIPT_CREATED'
+
+    // 12. Cập nhật số lượng thực nhận của đơn mua hàng
+
+    $update = $pdo->prepare("
+        UPDATE po_items
+
+        SET received_qty = received_qty + ?
+
         WHERE id = ?
-          AND status = 'WAITING_RECEIPT'
+            AND received_qty + ? <= ordered_qty
     ");
 
-    $stmt->execute([$requestId]);
+    foreach ($byProduct as $pid => $qty) {
 
-    if ($stmt->rowCount() !== 1) {
-        throw new RuntimeException(
-            'Không cập nhật được trạng thái yêu cầu.'
+        $qty = round($qty, 3);
+
+        $update->execute([
+            $qty,
+            $poLines[$pid]['id'],
+            $qty
+        ]);
+
+        if ($update->rowCount() !== 1) {
+            throw new DomainException(
+                'Số lượng đã nhận của PO thay đổi. Vui lòng thử lại.'
+            );
+        }
+
+    }
+
+
+    // 13. Hoàn thành yêu cầu nhập kho
+    // Dù nhập đủ hay thiếu đều kết thúc yêu cầu này.
+    // Không tạo thêm yêu cầu cho phần chênh lệch.
+
+    $update = $pdo->prepare("
+        UPDATE raw_material_inbound_requests
+
+        SET status = 'RECEIVED'
+
+        WHERE id = ?
+            AND status = 'WAITING_RECEIPT'
+    ");
+
+    $update->execute([$requestId]);
+
+    if ($update->rowCount() !== 1) {
+        throw new DomainException(
+            'Yêu cầu vừa thay đổi trạng thái.'
         );
     }
 
-    logStatusHistory($pdo, 'STOCK_RECEIPT', $receiptCode, null, 'PENDING', 'Kho');
-    logStatusHistory($pdo, 'RAW_MATERIAL_INBOUND', $request['request_code'], 'WAITING_RECEIPT', 'RECEIPT_CREATED', 'Kho');
-    logAudit($pdo, 'CREATE', 'STOCK_RECEIPT', (string) $receiptId, [
-        'reference' => $request['po_code'],
-        'line_count' => count($items),
+
+    // 14. Cập nhật trạng thái đơn mua hàng
+    // Không tự cộng số lượng thiếu vào số lượng đã nhận.
+
+    $update = $pdo->prepare("
+        UPDATE purchase_orders
+
+        SET status = 'COMPLETED'
+
+        WHERE id = ?
+            AND status = 'APPROVED_FOR_RECEIPT'
+
+            AND NOT EXISTS (
+                SELECT 1
+                FROM po_items
+                WHERE po_id = ?
+                    AND received_qty < ordered_qty
+            )
+    ");
+
+    $update->execute([
+        $r['po_id'],
+        $r['po_id']
     ]);
+
+    if ($update->rowCount() === 1) {
+
+        logStatusHistory(
+            $pdo,
+            'PURCHASE_ORDER',
+            $r['po_code'],
+            'APPROVED_FOR_RECEIPT',
+            'COMPLETED',
+            'Kho'
+        );
+
+    }
+
+
+    // 15. Ghi nhận lịch sử và chênh lệch nhập kho
+
+    logStatusHistory(
+        $pdo,
+        'STOCK_RECEIPT',
+        $receiptCode,
+        null,
+        'RECEIVED',
+        'Kho'
+    );
+
+    logStatusHistory(
+        $pdo,
+        'RAW_MATERIAL_INBOUND',
+        $r['request_code'],
+        'WAITING_RECEIPT',
+        'RECEIVED',
+        'Kho',
+        $hasDifference
+        ? 'Hoàn thành nhập kho, có ghi nhận chênh lệch thiếu.'
+        : 'Hoàn thành nhập kho, không có chênh lệch.'
+    );
+
+    logAudit(
+        $pdo,
+        'CREATE_AND_RECEIVE',
+        'STOCK_RECEIPT',
+        (string) $receiptId,
+        [
+            'reference' => $r['po_code'],
+            'request' => $r['request_code'],
+            'differences' => $differences
+        ]
+    );
+
+
+    // 16. Hoàn tất giao dịch
 
     $pdo->commit();
 
     reply(
         201,
         true,
-        'Đã lập phiếu ' . $receiptCode .
-        ' ở trạng thái chờ duyệt. Tồn kho chưa thay đổi.'
+        'Lập phiếu nhập kho thành công: '
+        . $receiptCode
+        . '. Tồn kho đã được cập nhật.',
+        $receiptCode
     );
 
-} catch (Throwable $e) {
+} catch (DomainException $e) {
+
     if ($pdo->inTransaction()) {
         $pdo->rollBack();
     }
 
-    error_log('Lỗi nhập kho: ' . $e->getMessage());
-
     reply(422, false, $e->getMessage());
+
+} catch (Throwable $e) {
+
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+
+    error_log('Raw receipt failed: ' . $e->getMessage());
+
+    reply(
+        500,
+        false,
+        'Không thể lập phiếu nhập kho do lỗi hệ thống. Vui lòng thử lại.'
+    );
+
 }
