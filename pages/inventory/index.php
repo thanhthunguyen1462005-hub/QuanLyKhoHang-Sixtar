@@ -8,6 +8,8 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 requirePageAccess('inventory');
 
+$stockWarehouseType = stockLookupWarehouseType();
+
 $inventoryRows = [];
 $warehouses = [];
 $pageError = '';
@@ -62,6 +64,12 @@ if (!$isValidDate($expiryFrom) || !$isValidDate($expiryTo)) {
     $expiryTo = '';
 }
 
+if ($stockWarehouseType === 'RAW_MATERIAL') {
+    $selectedProductType = 'RAW';
+} elseif ($stockWarehouseType === 'FINISHED_GOODS') {
+    $selectedProductType = 'FINISHED';
+}
+
 $pdo = Database::getConnection();
 if ($pdo === null) {
     $pageError = 'Không thể kết nối cơ sở dữ liệu. Tra cứu tồn kho cần MySQL đang hoạt động.';
@@ -84,9 +92,29 @@ if ($pdo === null) {
 
             $selectedWarehouse = $warehouses[0]['code'];
         } else {
-            $warehouses = $pdo->query(
-                'SELECT code, name FROM warehouses ORDER BY code'
-            )->fetchAll();
+            if ($stockWarehouseType !== null) {
+
+                $warehouseQuery = $pdo->prepare(
+                    'SELECT code, name
+                     FROM warehouses
+                     WHERE type = ?
+                     ORDER BY code'
+                );
+
+                $warehouseQuery->execute([
+                    $stockWarehouseType
+                ]);
+
+                $warehouses = $warehouseQuery->fetchAll();
+
+            } else {
+
+                $warehouses = $pdo->query(
+                    'SELECT code, name
+                     FROM warehouses
+                     ORDER BY code'
+                )->fetchAll();
+            }
         }
 
         $warehouseCodes = array_column($warehouses, 'code');
@@ -101,6 +129,19 @@ if ($pdo === null) {
         $scopeSql = $staffWarehouse !== null
             ? ' AND available_inventory.warehouse_id = :scope_total'
             : '';
+
+        if ($stockWarehouseType === 'RAW_MATERIAL') {
+
+            $scopeSql .=
+                " AND available_warehouse.type = 'RAW_MATERIAL'";
+
+        } elseif (
+            $stockWarehouseType === 'FINISHED_GOODS'
+        ) {
+
+            $scopeSql .=
+                " AND available_warehouse.type = 'FINISHED_GOODS'";
+        }
 
         $fromSql = '
             FROM inventory i
@@ -123,13 +164,29 @@ if ($pdo === null) {
                     ON available_warehouse.id = available_inventory.warehouse_id
                 WHERE available_lot.expiry_date >= CURDATE()
                   AND available_lot.qc_status = \'PASSED\'
-                  AND available_warehouse.is_audit_locked = 0'
+                  AND available_warehouse.is_audit_locked = 0 AND available_warehouse.status = \'ACTIVE\' AND available_warehouse.type <> \'DEFECTIVE_RETURN\''
             . $scopeSql . '
                 GROUP BY available_inventory.product_id
             ) product_totals ON product_totals.product_id = p.id';
 
         $conditions = [];
         $parameters = [];
+
+        // Bat buoc gioi han o SQL, ke ca khi sua URL.
+        if ($stockWarehouseType !== null) {
+
+            $conditions[] =
+                'w.type = :allowed_warehouse_type';
+
+            $conditions[] =
+                'p.type = :allowed_product_type';
+
+            $parameters['allowed_warehouse_type'] =
+                $stockWarehouseType;
+
+            $parameters['allowed_product_type'] =
+                $stockWarehouseType;
+        }
 
         if ($staffWarehouse !== null) {
             $conditions[] = 'i.warehouse_id = :scope_inventory';
@@ -176,9 +233,11 @@ if ($pdo === null) {
         }
         switch ($selectedAlert) {
             case 'LOW':
+                $conditions[] = "w.type <> 'DEFECTIVE_RETURN'";
                 $conditions[] = 'COALESCE(product_totals.available_quantity, 0) < p.min_stock';
                 break;
             case 'HIGH':
+                $conditions[] = "w.type <> 'DEFECTIVE_RETURN'";
                 $conditions[] = 'COALESCE(product_totals.available_quantity, 0) > p.max_stock';
                 break;
             case 'EXPIRING':
@@ -192,13 +251,13 @@ if ($pdo === null) {
         $whereSql = $conditions === [] ? '' : ' WHERE ' . implode(' AND ', $conditions);
         $selectSql = '
             SELECT p.type, p.sku, p.barcode, p.name, c.name AS category,
-                   w.code AS warehouse_code, w.name AS warehouse_name,
+                   w.code AS warehouse_code, w.name AS warehouse_name, w.type AS warehouse_type,
                    wl.location_code, l.lot_number, l.mfg_date, l.expiry_date, l.qc_status,
                    s.name AS supplier_name, i.quantity, i.reserved_quantity,
                    p.min_stock, p.max_stock, p.unit, w.is_audit_locked,
                    CASE
                        WHEN l.expiry_date >= CURDATE() AND l.qc_status = \'PASSED\'
-                            AND w.is_audit_locked = 0
+                            AND w.is_audit_locked = 0 AND w.status = \'ACTIVE\' AND w.type <> \'DEFECTIVE_RETURN\'
                        THEN GREATEST(i.quantity - i.reserved_quantity, 0)
                        ELSE 0
                    END AS lot_available_quantity,
@@ -348,11 +407,17 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="col-md-3">
                     <label for="productTypeFilter" class="form-label small fw-bold">Phân loại hàng hóa</label>
                     <select class="form-select form-select-sm" id="productTypeFilter" name="product_type">
-                        <option value="">-- Tất cả chủng loại --</option>
-                        <option value="RAW" <?= $selectedProductType === 'RAW' ? 'selected' : '' ?>>Nguyên vật liệu (Raw
+                        <?php if ($stockWarehouseType === null): ?>
+<option value="">-- Tất cả chủng loại --</option>
+<?php endif; ?>
+                        <?php if ($stockWarehouseType !== 'FINISHED_GOODS'): ?>
+<option value="RAW" <?= $selectedProductType === 'RAW' ? 'selected' : '' ?>>Nguyên vật liệu (Raw
                             Materials)</option>
-                        <option value="FINISHED" <?= $selectedProductType === 'FINISHED' ? 'selected' : '' ?>>Thành phẩm
+<?php endif; ?>
+                        <?php if ($stockWarehouseType !== 'RAW_MATERIAL'): ?>
+<option value="FINISHED" <?= $selectedProductType === 'FINISHED' ? 'selected' : '' ?>>Thành phẩm
                             (Finished Goods)</option>
+<?php endif; ?>
                     </select>
                 </div>
                 <div class="col-md-3">
@@ -431,8 +496,9 @@ include __DIR__ . '/../../includes/navbar.php';
                         $productType = $item['type'] === 'FINISHED_GOODS' ? 'FINISHED' : 'RAW';
                         $warehouseLabel = $item['warehouse_code'] . ' (' . $item['warehouse_name'] . ')';
                         $supplierLabel = $item['supplier_name'] ?? 'Sản xuất nội bộ / chưa xác định NCC';
-                        $isLow = (float) $item['product_available_quantity'] < (float) $item['min_stock'];
-                        $isHigh = (float) $item['product_available_quantity'] > (float) $item['max_stock'];
+                        $isQuarantine = $item['warehouse_type'] === 'DEFECTIVE_RETURN';
+                        $isLow = !$isQuarantine && (float) $item['product_available_quantity'] < (float) $item['min_stock'];
+                        $isHigh = !$isQuarantine && (float) $item['product_available_quantity'] > (float) $item['max_stock'];
                         $expiryDate = new DateTimeImmutable($item['expiry_date']);
                         $daysToExpiry = (int) (new DateTimeImmutable('today'))->diff($expiryDate)->format('%r%a');
                         $isExpired = $daysToExpiry < 0 && (float) $item['quantity'] > 0;
@@ -489,18 +555,31 @@ include __DIR__ . '/../../includes/navbar.php';
                             </td>
                             <td class="text-center">
                                 <span class="fs-6 fw-bold <?= $isLow ? 'text-danger' : 'text-primary' ?>">
-                                    <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                    <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
                                     <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?>
                                 </span>
                                 <div class="text-muted" style="font-size: 0.72rem;">
-                                    Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 3, ',', '.') ?>
+                                    <?php /* QUARANTINE_DISPLAY_V1 */ ?>
+<?php if ($isQuarantine): ?>
+    <span class="badge bg-warning text-dark">
+        H&#224;ng c&#225;ch ly
+    </span>
+    <div class="text-danger mt-1">
+        Kh&#7843; d&#7909;ng: 0
+    </div>
+    <div>
+        Kh&#244;ng &#273;&#432;&#7907;c c&#7845;p ph&#225;t
+    </div>
+<?php else: ?>
+Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 0, ',', '.') ?>
                                     · Khả dụng SKU:
-                                    <?= number_format((float) $item['product_available_quantity'], 3, ',', '.') ?>
+                                    <?= number_format((float) $item['product_available_quantity'], 0, ',', '.') ?>
                                     · Min: <?= number_format((int) $item['min_stock']) ?> | Max:
                                     <?= number_format((int) $item['max_stock']) ?>
+<?php endif; ?>
                                     <?php if ((float) $item['reserved_quantity'] > 0): ?>
                                         <div>Đã giữ tại vị trí:
-                                            <?= number_format((float) $item['reserved_quantity'], 3, ',', '.') ?>
+                                            <?= number_format((float) $item['reserved_quantity'], 0, ',', '.') ?>
                                         </div>
                                     <?php endif; ?>
                                 </div>

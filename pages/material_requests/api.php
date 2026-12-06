@@ -166,7 +166,7 @@ try {
             b.quantity_per_unit,
             m.unit,
             (
-                b.quantity_per_unit * ?
+                CEIL(b.quantity_per_unit * ?)
             ) AS requested_quantity
         FROM production_bom b
         JOIN products m

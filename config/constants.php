@@ -100,11 +100,11 @@ const ROLES_LIST = [
 // Danh sách 11 Kho chuẩn (FR-02)
 const WAREHOUSES_DEF = [
     // 5 kho nguyên liệu và bao bì
-    ['code' => 'KNL-01', 'name' => 'Kho Đường tinh luyện & siro nền', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 2500, 'location' => 'Khu A - nguyên liệu đường, siro'],
-    ['code' => 'KNL-02', 'name' => 'Kho Nước cốt & hương liệu đồ uống', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 1800, 'location' => 'Khu A - kho mát, kiểm soát nhiệt độ'],
-    ['code' => 'KNL-03', 'name' => 'Kho CO₂ thực phẩm & phụ gia', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 800, 'location' => 'Khu an toàn bình khí và phụ gia'],
-    ['code' => 'KNL-04', 'name' => 'Kho Chai PET, nắp chai & lon nhôm', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 3000, 'location' => 'Khu B - bao bì sơ cấp'],
-    ['code' => 'KNL-05', 'name' => 'Kho Nhãn chai, màng co & thùng carton', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 2000, 'location' => 'Khu B - vật liệu đóng gói'],
+    ['code' => 'KNL-01', 'name' => 'Kho nguyên liệu 01', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 2500, 'location' => 'Khu A - kho nguyên liệu 01'],
+    ['code' => 'KNL-02', 'name' => 'Kho nguyên liệu 02', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 1800, 'location' => 'Khu A - kho nguyên liệu 02'],
+    ['code' => 'KNL-03', 'name' => 'Kho nguyên liệu 03', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 800, 'location' => 'Khu vực kho nguyên liệu 03'],
+    ['code' => 'KNL-04', 'name' => 'Kho nguyên liệu 04', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 3000, 'location' => 'Khu B - kho nguyên liệu 04'],
+    ['code' => 'KNL-05', 'name' => 'Kho nguyên liệu 05', 'type' => 'RAW_MATERIAL', 'capacity_m3' => 2000, 'location' => 'Khu B - kho nguyên liệu 05'],
     // 5 kho thành phẩm theo quy cách và luồng phân phối
     ['code' => 'KTP-01', 'name' => 'Kho thành phẩm 01', 'type' => 'FINISHED_GOODS', 'capacity_m3' => 3500, 'location' => 'Khu vực kho thành phẩm 01'],
     ['code' => 'KTP-02', 'name' => 'Kho thành phẩm 02', 'type' => 'FINISHED_GOODS', 'capacity_m3' => 4000, 'location' => 'Khu vực kho thành phẩm 02'],
@@ -112,7 +112,7 @@ const WAREHOUSES_DEF = [
     ['code' => 'KTP-04', 'name' => 'Kho thành phẩm 04', 'type' => 'FINISHED_GOODS', 'capacity_m3' => 900, 'location' => 'Khu vực kho thành phẩm 04'],
     ['code' => 'KTP-05', 'name' => 'Kho thành phẩm 05', 'type' => 'FINISHED_GOODS', 'capacity_m3' => 2800, 'location' => 'Khu vực kho thành phẩm 05'],
     // 1 kho cách ly hàng lỗi và hàng trả về
-    ['code' => 'KHL-01', 'name' => 'Kho Cách ly hàng lỗi & hàng trả về', 'type' => 'DEFECTIVE_RETURN', 'capacity_m3' => 1500, 'location' => 'Khu cách ly chờ QA/QC xử lý'],
+    ['code' => 'KHL-01', 'name' => 'Kho cách ly hàng lỗi & hàng trả về', 'type' => 'DEFECTIVE_RETURN', 'capacity_m3' => 1500, 'location' => 'Khu cách ly chờ QA/QC xử lý'],
 ];
 
 const PAGE_ROLE_ACCESS = [
@@ -121,7 +121,7 @@ const PAGE_ROLE_ACCESS = [
     'locations' => [ROLE_MANAGER, ROLE_STAFF],
     'products' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF, ROLE_QC, ROLE_PROCUREMENT, ROLE_WORKSHOP, ROLE_PLANNING, ROLE_SALES],
     'partners' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_PROCUREMENT, ROLE_SALES],
-    'inventory' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF, ROLE_QC, ROLE_PROCUREMENT, ROLE_WORKSHOP, ROLE_PLANNING, ROLE_SALES],
+    'inventory' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF, ROLE_PROCUREMENT, ROLE_PLANNING, ROLE_SALES],
     'po' => [ROLE_MANAGER, ROLE_PROCUREMENT],
     'sales_orders' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_SALES],
     'receipts_raw' => [ROLE_MANAGER, ROLE_STAFF],
@@ -137,7 +137,7 @@ const PAGE_ROLE_ACCESS = [
     'documents' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF, ROLE_QC, ROLE_PROCUREMENT, ROLE_WORKSHOP, ROLE_PLANNING, ROLE_SALES],
     'reports' => [ROLE_DIRECTOR, ROLE_MANAGER],
     'audit_logs' => [ROLE_DIRECTOR, ROLE_MANAGER],
-    'scanner' => [ROLE_MANAGER, ROLE_STAFF, ROLE_QC, ROLE_WORKSHOP],
+    'scanner' => [ROLE_MANAGER, ROLE_STAFF],
     'qaqc' => [ROLE_QC],
     'users' => [ROLE_ADMIN],
 ];
@@ -325,9 +325,104 @@ function assertWarehouseAccess(int $warehouseId): void
 }
 
 // Kiểm tra quyền truy cập chức năng.
+// Pham vi tra cuu ton kho cua bo phan mua va ban hang.
+function stockLookupWarehouseType(): ?string
+{
+    if (hasRole(ROLE_PROCUREMENT)) {
+        return 'RAW_MATERIAL';
+    }
+
+    if (hasRole(ROLE_SALES)) {
+        return 'FINISHED_GOODS';
+    }
+
+    return null;
+}
+
+// Kiem ke mu: nhan vien khong duoc doc ton so sach.
+function staffAuditRestricted(): bool
+{
+    $user = currentUser();
+
+    if (!$user || $user['role'] !== ROLE_STAFF) {
+        return false;
+    }
+
+    static $restricted = null;
+
+    if ($restricted !== null) {
+        return $restricted;
+    }
+
+    $warehouseId = (int) ($user['warehouse_id'] ?? 0);
+
+    if ($warehouseId <= 0) {
+        return $restricted = true;
+    }
+
+    try {
+
+        require_once __DIR__ . '/database.php';
+
+        $pdo = Database::getConnection();
+
+        if (!$pdo instanceof PDO) {
+            return $restricted = true;
+        }
+
+        $stmt = $pdo->prepare(
+            "SELECT CASE
+                WHEN w.is_audit_locked = 1
+                OR EXISTS (
+                    SELECT 1
+                    FROM inventory_audits a
+                    WHERE a.warehouse_id = w.id
+                    AND a.status IN (
+                        'IN_PROGRESS',
+                        'WAITING_MANAGER',
+                        'WAITING_DIRECTOR'
+                    )
+                )
+                THEN 1
+                ELSE 0
+             END
+             FROM warehouses w
+             WHERE w.id = ?"
+        );
+
+        $stmt->execute([$warehouseId]);
+
+        $state = $stmt->fetchColumn();
+
+        return $restricted =
+            $state === false || (int) $state === 1;
+
+    } catch (Throwable $e) {
+
+        error_log(
+            'Audit permission check: ' . $e->getMessage()
+        );
+
+        return $restricted = true;
+    }
+}
+
 function canAccessPage(string $page): bool
 {
     $user = currentUser();
+
+    // Trong luc kiem ke, nhan vien chi duoc vao
+    // dashboard va trang nhap so dem kiem ke.
+    if (
+        staffAuditRestricted()
+        && !in_array(
+            $page,
+            ['dashboard', 'audits'],
+            true
+        )
+    ) {
+        return false;
+    }
 
     if ($user === null) {
         return false;
@@ -396,6 +491,10 @@ function canAccessPage(string $page): bool
 
 function requirePageAccess(string $page): void
 {
+    if (!headers_sent()) {
+        header('Cache-Control: no-store, private, max-age=0');
+        header('Pragma: no-cache');
+    }
     $user = currentUser();
 
     if ($user === null) {
@@ -414,7 +513,11 @@ function requirePageAccess(string $page): void
         $message = empty($user['warehouse_id'])
             || empty($user['warehouse_type'])
             ? 'Tài khoản chưa được phân công kho phụ trách.'
-            : 'Tài khoản không có quyền truy cập chức năng này.';
+            : (
+                staffAuditRestricted()
+                    ? 'Kho đang kiểm kê. Nhân viên chỉ được nhập số đếm kiểm kê cho đến khi kho được mở khóa.'
+                    : 'Tài khoản không có quyền truy cập chức năng này.'
+            );
 
         echo '<!DOCTYPE html>
         <html lang="vi">

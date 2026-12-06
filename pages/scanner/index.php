@@ -172,7 +172,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 resultArea.innerHTML = `
             <div class="border rounded-3 p-3 bg-light mb-3">
                 <span class="badge bg-info text-dark mb-1">VỊ TRÍ LƯU TRỮ</span>
-                <h5 class="fw-bold text-dark mb-0">KNL-01 - Kho Đường tinh luyện & siro nền</h5>
+                <h5 class="fw-bold text-dark mb-0">KNL-01 - Kho nguyên liệu 01</h5>
                 <div class="small text-muted">Khu A &bull; Dãy A &bull; Kệ R01 &bull; Tầng S01 &bull; Ô B01</div>
             </div>
             <div class="alert alert-info mb-0">Vị trí mẫu đang lưu lô đường tinh luyện <strong>LOT-SIRO-2026-110</strong>.</div>
@@ -196,7 +196,7 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="list-group list-group-flush border rounded-3">
                 <div class="list-group-item d-flex justify-content-between">
                     <span class="text-muted">Kho lưu trữ:</span>
-                    <strong>KNL-01 (Kho Đường tinh luyện & siro nền)</strong>
+                    <strong>KNL-01 (Kho nguyên liệu 01)</strong>
                 </div>
                 <div class="list-group-item d-flex justify-content-between">
                     <span class="text-muted">Vị trí Ô/Kệ:</span>
@@ -238,7 +238,7 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="list-group list-group-flush border rounded-3">
                 <div class="list-group-item d-flex justify-content-between">
                     <span class="text-muted">Kho:</span>
-                    <strong>KNL-02 (Kho Nước cốt & hương liệu)</strong>
+                    <strong>KNL-02 (Kho nguyên liệu 02)</strong>
                 </div>
                 <div class="list-group-item d-flex justify-content-between">
                     <span class="text-muted">Vị trí:</span>

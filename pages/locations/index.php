@@ -506,7 +506,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         </div>
                         <div class="col-12">
                             <label class="form-label small fw-bold">Số lượng di chuyển *</label>
-                            <input type="number" name="move_qty" class="form-control form-control-sm" min="0.001" step="0.001" required>
+                            <input type="number" name="move_qty" class="form-control form-control-sm" min="1" step="1" required>
                         </div>
                     </div>
                 </div>

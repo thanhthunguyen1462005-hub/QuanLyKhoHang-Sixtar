@@ -445,10 +445,7 @@ if (
 
         $materialId = (int) $material['material_id'];
 
-        $required = round(
-            (float) $material['quantity_per_unit'] * $quantity,
-            6
-        );
+        $required = ceil(round((float) $material['quantity_per_unit'] * $quantity, 6));
 
         $stock = materialStockForProduct(
             $stockOverview,

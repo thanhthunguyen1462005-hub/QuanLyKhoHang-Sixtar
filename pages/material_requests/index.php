@@ -370,7 +370,7 @@ try {
             m.unit,
             b.quantity_per_unit,
             (
-                pp.planned_quantity * b.quantity_per_unit
+                CEIL(pp.planned_quantity * b.quantity_per_unit)
             ) AS quantity_required
         FROM production_plans pp
         JOIN production_bom b
@@ -385,20 +385,14 @@ try {
     ");
     $stmt->execute($workshopParams);
 
-    $stockOverview = materialStockOverview($pdo);
-
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
-
-        $item = array_merge(
-            $item,
-            materialStockForProduct(
-                $stockOverview,
-                (int) $item['material_id']
-            )
-        );
-
         $materialsByPlan[(string) $item['plan_id']][] = $item;
     }
+
+    // Chi quan ly kho can kiem tra ton de dieu phoi.
+    $stockOverview = $canApprove
+        ? materialStockOverview($pdo)
+        : [];
 
     // Danh sách phiếu yêu cầu nguyên liệu.
     $requestsQuery = $pdo->prepare(
@@ -798,8 +792,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <th>Định mức / TP</th>
                                     <th>Số lượng cần</th>
                                     <th>ĐVT</th>
-                                    <th>Tồn khả dụng</th>
-                                    <th>Trạng thái</th>
+
                                 </tr>
                             </thead>
 
@@ -809,7 +802,12 @@ include __DIR__ . '/../../includes/navbar.php';
 
                     </div>
 
-                    <div id="stockNotice"></div>
+                    <div class="alert alert-info mt-3 mb-0">
+                        Số lượng nguyên liệu được tính tự động theo
+                        định mức và kế hoạch sản xuất.
+                        Quản lý kho sẽ kiểm tra tồn khả dụng
+                        và chỉ định kho cấp phát sau khi nhận yêu cầu.
+                    </div>
 
                 </div>
 
@@ -1429,7 +1427,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                             ? '—'
                                             : number_format(
                                                 (float) $item['quantity_per_unit'],
-                                                3,
+                                                0,
                                                 ',',
                                                 '.'
                                             )
@@ -1440,7 +1438,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <td class="text-end">
                                         <?= number_format(
                                             (float) $item['requested_quantity'],
-                                            3,
+                                            0,
                                             ',',
                                             '.'
                                         ) ?>
@@ -1719,13 +1717,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const items = selectedItems();
 
-        let shortages = 0;
+
 
         if (items.length === 0) {
 
             materialsBody.innerHTML = `
                 <tr>
-                    <td colspan="8" class="text-center text-muted py-4">
+                    <td colspan="6" class="text-center text-muted py-4">
                         KHSX này chưa có nguyên liệu trong BOM.
                     </td>
                 </tr>
@@ -1740,10 +1738,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         item.quantity_required
                     );
 
-                    const available = Number(item.available);
-                    const enough = available >= required;
 
-                    if (!enough) shortages++;
 
                     return `
                         <tr>
@@ -1770,47 +1765,13 @@ document.addEventListener('DOMContentLoaded', function () {
                                 ${escapeHtml(item.unit)}
                             </td>
 
-                            <td class="text-end">
-                                <strong>${formatNumber(available)}</strong>
-
-                                <div class="small text-muted mt-1">
-                                    ${(item.warehouse_stock || []).map(w => `
-                                        <div class="${w.eligible ? '' : 'text-danger'}">
-                                            ${escapeHtml(w.code)}:
-                                            ${formatNumber(w.available)}
-                                            ${w.eligible ? '' : '(' + escapeHtml(w.reason) + ')'}
-                                        </div>
-                                    `).join('')}
-                                </div>
-                            </td>
-
-                            <td>
-                                <span class="badge ${enough
-                                    ? 'bg-success'
-                                    : 'bg-warning text-dark'
-                                }">
-                                    ${enough
-                                        ? 'Đủ tổng tồn'
-                                        : 'Thiếu ' + formatNumber(required - available)
-                                    }
-                                </span>
-                            </td>
-
-                        </tr>
+                            </tr>
                     `;
                 }
             ).join('');
         }
 
-        document.getElementById('stockNotice').innerHTML =
-            shortages > 0
-                ? `
-                    <div class="alert alert-warning mt-3 mb-0">
-                        Có ${shortages} nguyên liệu thiếu tồn khả dụng.
-                        Phiếu vẫn có thể gửi để kho kiểm tra.
-                    </div>
-                `
-                : '';
+
     }
 
     function validateRequest() {

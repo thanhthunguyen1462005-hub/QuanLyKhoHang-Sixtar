@@ -5,6 +5,62 @@
  * Atomic Inventory Updates (FR-12, NFR-04, NFR-05), and Alert Queries (FR-13).
  */
 
+/**
+ * Estimate the oldest remaining stock arrival using
+ * positive movements and current physical quantity.
+ *
+ * Negative movements are assumed to consume FIFO stock.
+ * Unknown history is returned as NULL.
+ */
+function wmsFifoDateSql(string $alias = 'i'): string
+{
+    if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $alias)) {
+        throw new InvalidArgumentException('Invalid inventory alias.');
+    }
+
+    return "
+        CASE
+            WHEN {$alias}.quantity <= 0 THEN NULL
+
+            WHEN (
+                SELECT COALESCE(SUM(all_in.quantity_delta), 0)
+                FROM stock_movements all_in
+                WHERE all_in.warehouse_id = {$alias}.warehouse_id
+                  AND all_in.location_id = {$alias}.location_id
+                  AND all_in.product_id = {$alias}.product_id
+                  AND all_in.lot_id = {$alias}.lot_id
+                  AND all_in.quantity_delta > 0
+            ) < {$alias}.quantity THEN NULL
+
+            ELSE (
+                SELECT MIN(sm.created_at)
+                FROM stock_movements sm
+                WHERE sm.warehouse_id = {$alias}.warehouse_id
+                  AND sm.location_id = {$alias}.location_id
+                  AND sm.product_id = {$alias}.product_id
+                  AND sm.lot_id = {$alias}.lot_id
+                  AND sm.quantity_delta > 0
+                  AND (
+                      SELECT COALESCE(SUM(newer.quantity_delta), 0)
+                      FROM stock_movements newer
+                      WHERE newer.warehouse_id = sm.warehouse_id
+                        AND newer.location_id = sm.location_id
+                        AND newer.product_id = sm.product_id
+                        AND newer.lot_id = sm.lot_id
+                        AND newer.quantity_delta > 0
+                        AND (
+                            newer.created_at > sm.created_at
+                            OR (
+                                newer.created_at = sm.created_at
+                                AND newer.id > sm.id
+                            )
+                        )
+                  ) < {$alias}.quantity
+            )
+        END
+    ";
+}
+
 function wmsEsc($value): string
 {
     return htmlspecialchars((string) ($value ?? ''), ENT_QUOTES, 'UTF-8');
@@ -19,7 +75,7 @@ function wmsParseQuantity($value): ?float
 {
     if (
         (!is_string($value) && !is_int($value) && !is_float($value))
-        || !preg_match('/^\d+(?:\.\d{1,3})?$/D', (string) $value)
+        || !preg_match('/^\d+$/D', (string) $value)
     ) {
         return null;
     }
@@ -98,9 +154,20 @@ function sumPendingDefectiveDispositionQuantity(PDO $pdo, int $defectiveReturnId
              WHERE i.defective_return_id = :issue_return_id
                AND i.status IN ('WAITING_APPROVAL', 'APPROVED')
              UNION ALL
-             SELECT COALESCE(SUM(ti.quantity), 0)
+             SELECT COALESCE(SUM(
+                 CASE
+                     WHEN t.status = 'PENDING'
+                      AND t.requested_quantity IS NOT NULL
+                     THEN t.requested_quantity
+
+                     ELSE (
+                         SELECT COALESCE(SUM(ti.quantity), 0)
+                         FROM stock_transfer_items ti
+                         WHERE ti.transfer_id = t.id
+                     )
+                 END
+             ), 0)
              FROM stock_transfers t
-             JOIN stock_transfer_items ti ON ti.transfer_id = t.id
              WHERE t.defective_return_id = :transfer_return_id
                AND t.status IN ('PENDING', 'IN_TRANSIT')
          ) pending_documents"
@@ -309,7 +376,8 @@ function reserveAvailableForSalesOrderItem(
     }
 
     $stockSql =
-        "SELECT i.id, i.quantity, i.reserved_quantity
+        "SELECT i.id, i.quantity, i.reserved_quantity,
+            " . wmsFifoDateSql() . " AS fifo_date
          FROM inventory i
          JOIN product_lots l ON l.id = i.lot_id AND l.qc_status = 'PASSED'
          JOIN products p ON p.id = i.product_id
@@ -326,7 +394,7 @@ function reserveAvailableForSalesOrderItem(
         $stockSql .= ' AND i.id = :inventory_id';
         $stockParameters['inventory_id'] = $inventoryId;
     }
-    $stockSql .= ' ORDER BY l.expiry_date, l.mfg_date, i.last_updated, i.id FOR UPDATE';
+    $stockSql .= ' ORDER BY l.expiry_date, (fifo_date IS NULL), fifo_date, i.id FOR UPDATE';
     $stockQuery = $pdo->prepare($stockSql);
     $stockQuery->execute($stockParameters);
 
@@ -347,7 +415,7 @@ function reserveAvailableForSalesOrderItem(
         if ($remaining <= 0.0005) {
             break;
         }
-        $available = round((float) $stock['quantity'] - (float) $stock['reserved_quantity'], 3);
+        $available = floor(max(0, (float) $stock['quantity'] - (float) $stock['reserved_quantity']));
         $quantity = round(min($remaining, $available), 3);
         if ($quantity <= 0) {
             continue;
@@ -384,11 +452,105 @@ function getAlertSummary(?PDO $pdo): array
         'expired' => 0,
         'pending_audits' => 0,
     ];
-    if ($pdo === null) {
+    if (
+        $pdo === null
+        || !canAccessPage('inventory')
+    ) {
         return $empty;
     }
 
     try {
+
+        $stockType = stockLookupWarehouseType();
+
+        if ($stockType !== null) {
+
+            $stmt = $pdo->prepare(
+                "SELECT COUNT(*)
+                 FROM (
+                     SELECT p.id
+                     FROM inventory i
+                     JOIN products p
+                         ON p.id = i.product_id
+                     JOIN warehouses w
+                         ON w.id = i.warehouse_id
+                     JOIN product_lots l
+                         ON l.id = i.lot_id
+                     WHERE w.type = ?
+                       AND p.type = ?
+                       AND p.status = 'ACTIVE'
+                     GROUP BY p.id, p.min_stock
+                     HAVING SUM(
+                         CASE
+                             WHEN l.qc_status = 'PASSED'
+                              AND l.expiry_date >= CURDATE()
+                              AND w.status = 'ACTIVE'
+                              AND w.is_audit_locked = 0
+                             THEN GREATEST(
+                                 i.quantity - i.reserved_quantity,
+                                 0
+                             )
+                             ELSE 0
+                         END
+                     ) < p.min_stock
+                 ) AS low_skus"
+            );
+
+            $stmt->execute([
+                $stockType,
+                $stockType
+            ]);
+
+            $low = (int) $stmt->fetchColumn();
+
+            $stmt = $pdo->prepare(
+                "SELECT
+                     COUNT(DISTINCT CASE
+                         WHEN l.expiry_date BETWEEN CURDATE()
+                         AND DATE_ADD(CURDATE(), INTERVAL 60 DAY)
+                         THEN l.id
+                     END) AS expiring,
+
+                     COUNT(DISTINCT CASE
+                         WHEN l.expiry_date < CURDATE()
+                         THEN l.id
+                     END) AS expired
+
+                 FROM inventory i
+
+                 JOIN products p
+                     ON p.id = i.product_id
+
+                 JOIN warehouses w
+                     ON w.id = i.warehouse_id
+
+                 JOIN product_lots l
+                     ON l.id = i.lot_id
+
+                 WHERE w.type = ?
+                   AND p.type = ?
+                   AND i.quantity > 0"
+            );
+
+            $stmt->execute([
+                $stockType,
+                $stockType
+            ]);
+
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            $expiring = (int) ($row['expiring'] ?? 0);
+            $expired = (int) ($row['expired'] ?? 0);
+
+            return [
+                'total' => $low + $expiring + $expired,
+                'low_stock' => $low,
+                'expiring' => $expiring,
+                'expired' => $expired,
+                'pending_audits' => 0
+            ];
+        }
+
         if (hasRole(ROLE_STAFF)) {
             $warehouseId = staffWarehouseId();
 
@@ -400,7 +562,7 @@ function getAlertSummary(?PDO $pdo): array
                         INNER JOIN products p ON p.id = i.product_id
                         INNER JOIN product_lots l ON l.id = i.lot_id
                         INNER JOIN warehouses w ON w.id = i.warehouse_id
-                        WHERE i.warehouse_id = :warehouse_low
+                        WHERE i.warehouse_id = :warehouse_low AND w.type <> 'DEFECTIVE_RETURN'
                         GROUP BY p.id, p.min_stock
                         HAVING SUM(
                             CASE
@@ -459,7 +621,7 @@ function getAlertSummary(?PDO $pdo): array
                 (SELECT COUNT(*) FROM (
                     SELECT p.id
                     FROM products p
-                    LEFT JOIN inventory i ON i.product_id = p.id
+                    LEFT JOIN inventory i ON i.product_id = p.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> 'DEFECTIVE_RETURN' AND status = 'ACTIVE' AND is_audit_locked = 0) AND i.lot_id IN (SELECT id FROM product_lots WHERE qc_status = 'PASSED' AND expiry_date >= CURDATE())
                     WHERE p.status = 'ACTIVE'
                     GROUP BY p.id, p.min_stock
                     HAVING COALESCE(SUM(i.quantity - i.reserved_quantity), 0) < p.min_stock

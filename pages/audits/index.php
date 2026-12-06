@@ -606,7 +606,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $productId === false
                     || $locationId === false
                     || !is_string($quantity)
-                    || !preg_match('/^\d+(?:\.\d{1,3})?$/D', $quantity)
+                    || !preg_match('/^\d+$/D', $quantity)
                     || (float) $quantity <= 0
                     || (float) $quantity > 1000000000
                     || $reason === ''
@@ -706,7 +706,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             'audit_id' => $auditId,
                             'product_id' => $productId,
                             'location_id' => $locationId,
-                            'actual_quantity' => round((float) $quantity, 3),
+                            'actual_quantity' => filter_var($quantity, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false ? (int) $quantity : throw new DomainException('So luong phai la so nguyen duong.'),
                             'reason' => $reason,
                         ]);
 
@@ -748,7 +748,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->beginTransaction();
 
                 $auditQuery = $pdo->prepare(
-                    'SELECT audit_code, status
+                    'SELECT audit_code, warehouse_id, status
                      FROM inventory_audits
                      WHERE id = :id FOR UPDATE'
                 );
@@ -820,7 +820,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     if (
                         !is_string($actual)
-                        || !preg_match('/^\d+(?:\.\d{1,3})?$/D', $actual)
+                        || !preg_match('/^\d+$/D', $actual)
                         || (float) $actual > 1000000000
                         || !in_array(
                             $condition,
@@ -853,7 +853,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
 
                     $updateItem->execute([
-                        'actual_quantity' => round((float) $actual, 3),
+                        'actual_quantity' => filter_var($actual, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]) !== false ? (int) $actual : throw new DomainException('So luong kiem ke phai la so nguyen.'),
                         'item_condition' => $condition,
                         'reason' => $reason !== '' ? $reason : null,
                         'action' => $recommendedAction !== ''
@@ -2448,7 +2448,32 @@ $batchStatusLabels = [
     <?php endif; ?>
 
 
-    <?php if ($audits === [] && $pageError === ''): ?>
+    <?php
+
+if (staffAuditRestricted()) {
+
+    $audits = array_values(
+        array_filter(
+            $audits,
+            static function (array $audit): bool {
+
+                return in_array(
+                    $audit['status'],
+                    [
+                        'IN_PROGRESS',
+                        'WAITING_MANAGER',
+                        'WAITING_DIRECTOR'
+                    ],
+                    true
+                );
+            }
+        )
+    );
+}
+
+?>
+
+<?php if ($audits === [] && $pageError === ''): ?>
 
         <div class="alert alert-info">
             Hiện chưa có biên bản kiểm kê trong hệ thống.
@@ -2470,6 +2495,9 @@ $batchStatusLabels = [
         $canCount = hasRole(ROLE_STAFF)
             && $audit['status'] === 'IN_PROGRESS';
 
+        $hideBookStock =
+            $canCount || staffAuditRestricted();
+
         $canVerify = hasRole(ROLE_MANAGER)
             && $audit['status'] === 'WAITING_MANAGER';
 
@@ -2482,14 +2510,14 @@ $batchStatusLabels = [
                 . ': '
                 . number_format(
                     $item['system_quantity'],
-                    3,
+                    0,
                     ',',
                     '.'
                 )
                 . ' → '
                 . number_format(
                     (float) $item['actual_quantity'],
-                    3,
+                    0,
                     ',',
                     '.'
                 )
@@ -2650,7 +2678,7 @@ $batchStatusLabels = [
                                     <th>Vị trí</th>
                                     <th>Số lô</th>
 
-                                    <?php if (!$canCount): ?>
+                                    <?php if (!$hideBookStock): ?>
 
                                         <th class="text-center">Sổ sách</th>
 
@@ -2658,7 +2686,7 @@ $batchStatusLabels = [
 
                                     <th class="text-center">Thực đếm</th>
 
-                                    <?php if (!$canCount): ?>
+                                    <?php if (!$hideBookStock): ?>
 
                                         <th class="text-center">Chênh lệch</th>
 
@@ -2676,7 +2704,7 @@ $batchStatusLabels = [
 
                                     <tr>
 
-                                        <td colspan="<?= $canCount ? 6 : 8 ?>" class="text-center text-muted">
+                                        <td colspan="<?= $hideBookStock ? 6 : 8 ?>" class="text-center text-muted">
 
                                             Biên bản chưa có dòng hàng.
 
@@ -2727,13 +2755,13 @@ $batchStatusLabels = [
                                             </td>
 
 
-                                            <?php if (!$canCount): ?>
+                                            <?php if (!$hideBookStock): ?>
 
                                                 <td class="text-center">
 
                                                     <strong>
 
-                                                        <?= number_format($item['system_quantity'], 3, ',', '.') ?>
+                                                        <?= number_format($item['system_quantity'], 0, ',', '.') ?>
 
                                                     </strong>
 
@@ -2753,11 +2781,11 @@ $batchStatusLabels = [
                                                 <?php if ($canCount): ?>
 
                                                     <input class="form-control form-control-sm text-end" type="number" min="0"
-                                                        max="1000000000" step="0.001"
+                                                        max="1000000000" step="1"
                                                         name="items[<?= (int) $item['id'] ?>][actual_quantity]" value="<?= $item['actual_quantity'] === null
                                                                ? ''
                                                                : htmlspecialchars(
-                                                                   number_format($item['actual_quantity'], 3, '.', ''),
+                                                                   number_format($item['actual_quantity'], 0, '.', ''),
                                                                    ENT_QUOTES,
                                                                    'UTF-8'
                                                                ) ?>" required>
@@ -2770,7 +2798,7 @@ $batchStatusLabels = [
                                                             ? '—'
                                                             : number_format(
                                                                 $item['actual_quantity'],
-                                                                3,
+                                                                0,
                                                                 ',',
                                                                 '.'
                                                             ) ?>
@@ -2788,7 +2816,7 @@ $batchStatusLabels = [
                                             </td>
 
 
-                                            <?php if (!$canCount): ?>
+                                            <?php if (!$hideBookStock): ?>
 
                                                 <td class="text-center fw-bold <?= $item['difference'] === null
                                                     ? 'text-muted'
@@ -2804,7 +2832,7 @@ $batchStatusLabels = [
                                                             ((float) $item['difference'] > 0 ? '+' : '')
                                                             . number_format(
                                                                 (float) $item['difference'],
-                                                                3,
+                                                                0,
                                                                 ',',
                                                                 '.'
                                                             )
@@ -2997,8 +3025,8 @@ $batchStatusLabels = [
                                 Số lượng thực tế
                             </label>
 
-                            <input class="form-control form-control-sm" type="number" name="actual_quantity" min="0.001"
-                                max="1000000000" step="0.001" required>
+                            <input class="form-control form-control-sm" type="number" name="actual_quantity" min="1"
+                                max="1000000000" step="1" required>
 
                         </div>
 

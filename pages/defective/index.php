@@ -116,7 +116,7 @@ $findCompletedDocumentQuantity = static function (PDO $pdo, array $record, strin
         $query->bindValue(':issue_type', $issueType, PDO::PARAM_STR);
     } elseif ($documentType === 'TRANSFER' && $disposition === 'MOVE_TO_DEFECTIVE') {
         $query = $pdo->prepare(
-            "SELECT COALESCE(SUM(ti.quantity), 0)
+            "SELECT COALESCE(SUM(COALESCE(ti.received_quantity, ti.quantity)), 0)
              FROM stock_transfers t
              JOIN stock_transfer_items ti ON ti.transfer_id = t.id
              JOIN warehouses destination ON destination.id = t.to_warehouse_id
@@ -1073,7 +1073,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <?php endif; ?>
                             <?php if ($record['status'] === 'QC_DONE' && (hasRole(ROLE_MANAGER, ROLE_STAFF) || $canManage)): ?>
                                 <?php $allocated = (float) $record['allocated_quantity']; ?>
-                                <span class="small d-block mb-1">Phân bổ: <?= wmsEsc(number_format($allocated, 3)) ?> /
+                                <span class="small d-block mb-1">Phân bổ: <?= wmsEsc(number_format($allocated, 0)) ?> /
                                     <?= (int) $record['quantity'] ?></span>
                                 <?php
                                 $passedQuantity = (float) ($record['passed_quantity'] ?? 0);
@@ -1116,10 +1116,10 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 <?php endforeach; ?>
                                             </select>
                                             <label class="form-label small">Số lượng (QC đạt còn tái nhập được:
-                                                <?= wmsEsc(number_format($restockRemaining, 3)) ?>)</label>
+                                                <?= wmsEsc(number_format($restockRemaining, 0)) ?>)</label>
                                             <input class="form-control form-control-sm mb-2" type="number" name="quantity"
-                                                min="0.001" max="<?= wmsEsc(number_format($restockRemaining, 3, '.', '')) ?>"
-                                                step="0.001" required>
+                                                min="1" max="<?= wmsEsc(number_format($restockRemaining, 0, '.', '')) ?>"
+                                                step="1" required>
                                             <button class="btn btn-sm btn-success">Tạo phiếu chờ duyệt</button>
                                         </form>
                                     </details>
@@ -1156,7 +1156,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                             </select>
                                             <label class="form-label small">Số lượng</label>
                                             <input class="form-control form-control-sm mb-2" type="number" name="quantity"
-                                                min="0.001" max="<?= (int) $record['quantity'] ?>" step="0.001" required>
+                                                min="1" max="<?= (int) $record['quantity'] ?>" step="1" required>
                                             <button class="btn btn-sm btn-warning">Tạo phiếu chờ duyệt</button>
                                         </form>
                                     </details>
@@ -1186,8 +1186,8 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 required>
                                             <label class="form-label small">Số lượng trên hồ sơ này</label>
                                             <input class="form-control form-control-sm mb-2" type="number" name="quantity"
-                                                min="0.001" max="<?= max(0.001, (float) $record['quantity'] - $allocated) ?>"
-                                                step="0.001" required>
+                                                min="1" max="<?= max(0.001, (float) $record['quantity'] - $allocated) ?>"
+                                                step="1" required>
                                             <button class="btn btn-sm btn-primary">Liên kết</button>
                                         </form>
                                     </details>
@@ -1223,7 +1223,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <span
                                         class="badge text-bg-secondary me-1"><?= wmsEsc($dispositions[$allocation['disposition']] ?? $allocation['disposition']) ?>
                                         · <?= wmsEsc($allocation['document_code']) ?> ·
-                                        <?= wmsEsc(number_format((float) $allocation['quantity'], 3)) ?></span>
+                                        <?= wmsEsc(number_format((float) $allocation['quantity'], 0)) ?></span>
                                 <?php endforeach; ?>
                             </td>
                         </tr>

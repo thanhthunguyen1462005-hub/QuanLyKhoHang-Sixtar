@@ -343,7 +343,7 @@ function renderBom() {
 
     $('bomBody').innerHTML = bomMaterials.map(material => {
         const required =
-            Number(material.quantity_per_unit) * quantity;
+            Math.ceil(Number((Number(material.quantity_per_unit) * quantity).toFixed(6)));
 
         const available = Number(material.available);
         const shortage = Math.max(0, required - available);
@@ -791,7 +791,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
 
         $('detailBomBody').innerHTML = materials.map(material => {
             const required =
-                Number(material.quantity_per_unit) * Number(plan.quantity);
+                Math.ceil(Number((Number(material.quantity_per_unit) * Number(plan.quantity)).toFixed(6)));
 
             const available = Number(material.available);
 

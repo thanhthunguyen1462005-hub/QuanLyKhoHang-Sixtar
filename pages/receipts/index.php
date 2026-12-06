@@ -720,7 +720,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <div class="small text-muted"><?= wmsEsc($request['lot_number']) ?></div>
                                     </td>
                                     <td><?= number_format((float) ($request['passed_quantity'] ?? 0), 3, ',', '.') ?> /
-                                        <?= number_format((float) $request['requested_quantity'], 3, ',', '.') ?>
+                                        <?= number_format((float) $request['requested_quantity'], 0, ',', '.') ?>
                                     </td>
                                     <td><?= wmsEsc($request['warehouse_code'] ?? 'Chưa chỉ định') ?></td>
                                     <td><?= wmsEsc($request['status']) ?></td>

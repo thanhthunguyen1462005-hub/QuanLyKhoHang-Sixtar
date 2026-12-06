@@ -248,7 +248,7 @@ function rawReceiptQty($value): ?float
 {
     if (
         !is_scalar($value)
-        || !preg_match('/^\d+(?:\.\d{1,3})?$/D', (string) $value)
+        || !preg_match('/^\d+$/D', (string) $value)
     ) {
         return null;
     }

@@ -310,7 +310,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                             value="<?= $val($lot['remaining']) ?>">
 
                                         <input type="number" name="quantities[<?= $lid ?>]" class="form-control actual-qty"
-                                            style="min-width:110px" data-product="<?= (int) $lot['product_id'] ?>" step="0.001"
+                                            style="min-width:110px" data-product="<?= (int) $lot['product_id'] ?>" step="1"
                                             min="0" max="<?= $val($lot['remaining']) ?>" required value="" placeholder="0">
 
                                         <?php else: ?>

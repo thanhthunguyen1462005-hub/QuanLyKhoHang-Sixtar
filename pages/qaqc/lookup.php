@@ -272,9 +272,9 @@ include __DIR__ . '/../../includes/navbar.php';
                     <div class="col-md-4"><strong>Ngày kiểm định:</strong> <?= $escape($selectedInspection['inspection_date']) ?></div>
                     <div class="col-md-4"><strong>Nhân viên QA/QC:</strong> <?= $escape($selectedInspection['inspector_name']) ?></div>
                     <div class="col-md-4"><strong>Kết quả:</strong> <?= $escape($resultLabel($selectedInspection['result'])) ?></div>
-                    <div class="col-md-4"><strong>Số lượng kiểm định:</strong> <?= number_format((float) $selectedInspection['inspected_quantity'], 3, ',', '.') ?></div>
-                    <div class="col-md-4"><strong>Số lượng đạt:</strong> <?= number_format((float) $selectedInspection['passed_quantity'], 3, ',', '.') ?></div>
-                    <div class="col-md-4"><strong>Số lượng không đạt:</strong> <?= number_format((float) $selectedInspection['rejected_quantity'], 3, ',', '.') ?></div>
+                    <div class="col-md-4"><strong>Số lượng kiểm định:</strong> <?= number_format((float) $selectedInspection['inspected_quantity'], 0, ',', '.') ?></div>
+                    <div class="col-md-4"><strong>Số lượng đạt:</strong> <?= number_format((float) $selectedInspection['passed_quantity'], 0, ',', '.') ?></div>
+                    <div class="col-md-4"><strong>Số lượng không đạt:</strong> <?= number_format((float) $selectedInspection['rejected_quantity'], 0, ',', '.') ?></div>
                     <div class="col-md-6"><strong>Lý do không đạt:</strong> <?= nl2br($escape($selectedInspection['defect_reason'] ?: '—')) ?></div>
                     <div class="col-md-6"><strong>Ghi chú:</strong> <?= nl2br($escape($selectedInspection['notes'] ?: '—')) ?></div>
                 </div>
