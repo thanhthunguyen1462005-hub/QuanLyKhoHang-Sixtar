@@ -10,15 +10,15 @@
  */
 
 return [
-    'host'            => 'mysql-xxxx.aivencloud.com',
-    'port'            => 12345,
-    'dbname'          => 'quanlykhohang_db',
-    'user'            => 'avnadmin',
-    'pass'            => 'YOUR_AIVEN_PASSWORD',
-    'charset'         => 'utf8mb4',
+    'host' => 'mysql-xxxx.aivencloud.com',
+    'port' => 12345,
+    'dbname' => 'quanlykhohang_db',
+    'user' => 'avnadmin',
+    'pass' => 'YOUR_AIVEN_PASSWORD',
+    'charset' => 'utf8mb4',
     // Đường dẫn tương đối trong thư mục config/ (hoặc đường dẫn tuyệt đối tới file ca.pem)
     // Để chuỗi rỗng '' nếu kết nối XAMPP local không dùng SSL
-    'ssl_ca'          => 'ca.pem',
-    'ssl_verify'      => true,
+    'ssl_ca' => 'ca.pem',
+    'ssl_verify' => true,
     'connect_timeout' => 5,
 ];
