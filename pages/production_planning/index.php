@@ -4,6 +4,7 @@ $pageTitle = 'Lập kế hoạch sản xuất';
 
 require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../../includes/material_allocation_helpers.php';
 
 requirePageAccess('production_planning');
 
@@ -45,6 +46,20 @@ try {
          WHERE status = 'ACTIVE' ORDER BY workshop_code"
     )->fetchAll();
     $materials = $pdo->query($sql)->fetchAll();
+
+    $stockOverview = materialStockOverview($pdo);
+
+    foreach ($materials as &$material) {
+
+        $stock = materialStockForProduct(
+            $stockOverview,
+            (int) $material['id']
+        );
+
+        $material['available'] = $stock['available'];
+    }
+
+    unset($material);
     $finishedProducts = $pdo->query("
     SELECT id, sku, name, unit
     FROM products
@@ -96,7 +111,11 @@ include __DIR__ . '/../../includes/navbar.php';
       <h4 class="fw-bold mb-1"><i class="fa-solid fa-calendar-days text-primary me-2"></i>Lập kế hoạch sản xuất</h4>
       <div class="text-muted small">Kế hoạch có thể gắn với một dòng thành phẩm còn thiếu của đơn bán.</div>
     </div>
-    <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#planModal"><i class="fa-solid fa-plus me-1"></i>Tạo kế hoạch</button>
+    <?php if (hasRole(ROLE_PLANNING)): ?>
+        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#planModal">
+            <i class="fa-solid fa-plus me-1"></i>Tạo kế hoạch
+        </button>
+    <?php endif; ?>
   </div>
   <div class="alert alert-info small">
     Khi liên kết SO, thành phẩm đạt QA/QC và nhập kho sẽ được giữ cho đúng đơn hàng.
@@ -116,7 +135,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <th>Tên nguyên liệu</th>
                     <th>Tồn kho</th>
                     <th>Đã giữ</th>
-                    <th>Khả dụng</th>
+                    <th>Tổng khả dụng</th>
                     <th>Đơn vị</th>
                 </tr>
             </thead>
@@ -217,7 +236,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <tr>
                         <th>Nguyên liệu</th>
                         <th>Cần dùng</th>
-                        <th>Khả dụng</th>
+                        <th>Tổng khả dụng</th>
                         <th>Đánh giá</th>
                     </tr>
                 </thead>
@@ -418,6 +437,16 @@ $('planModal').addEventListener('show.bs.modal', () => {
 });
     let plans = [];
 
+    const canApprove = <?= hasRole(ROLE_MANAGER) ? 'true' : 'false' ?>;
+
+    const planStatus = status => ({
+        PENDING_APPROVAL: 'Chờ phê duyệt',
+        PLANNED: 'Đã lập kế hoạch',
+        IN_PROGRESS: 'Đang thực hiện',
+        COMPLETED: 'Hoàn thành',
+        CANCELLED: 'Đã hủy'
+    }[status] || status);
+
     function render() {
         $('plansBody').innerHTML = plans.length
             ? plans.map(p => `
@@ -431,7 +460,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
                     <td>${formatDate(p.end_date)}</td>
                     <td>
                         <span class="badge bg-secondary">
-                            ${escapeHtml(p.status === 'PLANNED' ? 'Đã lập kế hoạch' : p.status)}
+                            ${escapeHtml(planStatus(p.status))}
                         </span>
                     </td>
                     <td>
@@ -440,6 +469,15 @@ $('planModal').addEventListener('show.bs.modal', () => {
                             data-id="${Number(p.id)}">
                             Xem
                         </button>
+
+                        ${canApprove && p.status === 'PENDING_APPROVAL'
+                            ? `<button type="button"
+                                class="btn btn-sm btn-success approve-plan"
+                                data-id="${Number(p.id)}">
+                                Phê duyệt
+                               </button>`
+                            : ''
+                        }
                     </td>
                 </tr>
             `).join('')
@@ -545,6 +583,9 @@ $('planModal').addEventListener('show.bs.modal', () => {
 
             await loadPlans();
 
+        $('planSuccess').textContent = result.message;
+        $('planSuccess').classList.remove('d-none');
+
             if (result.plan_created === false) {
                 const selectedOrderOption = $('orderLine').selectedOptions[0];
                 if (selectedOrderOption && $('orderLine').value) {
@@ -629,13 +670,44 @@ $('planModal').addEventListener('show.bs.modal', () => {
 
         <p><strong>Trạng thái:</strong>
             ${escapeHtml(
-                plan.status === 'PLANNED'
-                    ? 'Đã lập kế hoạch'
-                    : plan.status
+                planStatus(plan.status)
             )}</p>
 
         <p><strong>Ghi chú:</strong>
             ${escapeHtml(plan.note || 'Không có')}</p>
+
+        <hr>
+
+        <h6 class="fw-bold">Nhu cầu bổ sung đã ghi nhận</h6>
+
+        ${plan.shortages && plan.shortages.length
+            ? `<div class="table-responsive">
+                <table class="table table-bordered table-sm">
+                    <thead>
+                        <tr>
+                            <th>Nguyên liệu</th>
+                            <th>Cần dùng</th>
+                            <th>Khả dụng khi lập</th>
+                            <th>Cần bổ sung</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${plan.shortages.map(m => `
+                            <tr>
+                                <td>${escapeHtml(m.material_name)}</td>
+                                <td>${formatNumber(m.required_quantity)}</td>
+                                <td>${formatNumber(m.available_quantity)}</td>
+                                <td class="text-danger fw-bold">
+                                    ${formatNumber(m.shortage_quantity)}
+                                    ${escapeHtml(m.unit)}
+                                </td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+               </div>`
+            : '<p class="text-muted">Không có nhu cầu bổ sung được ghi nhận.</p>'
+        }
 
         <hr>
 
@@ -647,7 +719,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
                     <tr>
                         <th>Nguyên liệu</th>
                         <th>Cần dùng</th>
-                        <th>Khả dụng</th>
+                        <th>Tổng khả dụng</th>
                         <th>Đánh giá</th>
                     </tr>
                 </thead>
@@ -773,6 +845,52 @@ $('planModal').addEventListener('show.bs.modal', () => {
         `;
     }
 });
+
+    $('plansBody').addEventListener('click', async event => {
+        const button = event.target.closest('.approve-plan');
+
+        if (!button || !canApprove) return;
+
+        if (!confirm('Phê duyệt và giao kế hoạch này cho phân xưởng?')) {
+            return;
+        }
+
+        button.disabled = true;
+
+        const data = new FormData();
+
+        data.append('action', 'approve');
+        data.append('plan_id', button.dataset.id);
+
+        data.append(
+            'csrf_token',
+            $('planForm').querySelector('[name="csrf_token"]').value
+        );
+
+        try {
+            const response = await fetch('api.php', {
+                method: 'POST',
+                body: data,
+                credentials: 'same-origin'
+            });
+
+            const result = await response.json();
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.message);
+            }
+
+            $('planSuccess').textContent = result.message;
+            $('planSuccess').classList.remove('d-none');
+
+            await loadPlans();
+
+        } catch (error) {
+            alert(error.message);
+        } finally {
+            button.disabled = false;
+        }
+    });
 
     loadPlans().catch(error => {
         $('plansBody').innerHTML = `

@@ -77,6 +77,7 @@ if ($currentUser['role'] === ROLE_WORKSHOP) {
              FROM production_plans pp
              JOIN products p ON p.id = pp.product_id
              WHERE pp.workshop_id = ?
+  AND pp.status <> 'PENDING_APPROVAL'
              ORDER BY
                 CASE pp.status
                     WHEN 'PLANNED' THEN 1

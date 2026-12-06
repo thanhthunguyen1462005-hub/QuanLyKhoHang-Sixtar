@@ -291,3 +291,122 @@ function materialAssertWarehouseStock(
         );
     }
 }
+
+/**
+ * Tổng hợp tồn khả dụng từng kho nguyên liệu.
+ * Dùng cùng quy tắc với nghiệp vụ duyệt xuất kho.
+ */
+function materialStockOverview(PDO $pdo): array
+{
+    $warehouses = $pdo->query(
+        "SELECT id, code, name, status, is_audit_locked
+         FROM warehouses
+         WHERE type = 'RAW_MATERIAL'
+         ORDER BY code"
+    )->fetchAll(PDO::FETCH_ASSOC);
+
+    $result = [];
+
+    foreach ($warehouses as $warehouse) {
+
+        $eligible =
+            $warehouse['status'] === 'ACTIVE'
+            && (int) $warehouse['is_audit_locked'] === 0;
+
+        $result[] = [
+            'id' => (int) $warehouse['id'],
+            'code' => $warehouse['code'],
+            'name' => $warehouse['name'],
+            'eligible' => $eligible,
+            'reason' => !$eligible
+                ? (
+                    (int) $warehouse['is_audit_locked'] === 1
+                    ? 'Đang kiểm kê'
+                    : 'Không hoạt động'
+                )
+                : '',
+            'stock' => $eligible
+                ? materialWarehouseAvailability(
+                    $pdo,
+                    (int) $warehouse['id'],
+                    0
+                )
+                : [],
+        ];
+    }
+
+    return $result;
+}
+
+function materialStockForProduct(
+    array $overview,
+    int $productId
+): array {
+
+    $total = 0;
+    $details = [];
+
+    foreach ($overview as $warehouse) {
+
+        $qty = max(
+            0,
+            (float) ($warehouse['stock'][$productId] ?? 0)
+        );
+
+        $total += $qty;
+
+        $details[] = [
+            'code' => $warehouse['code'],
+            'available' => round($qty, 3),
+            'eligible' => $warehouse['eligible'],
+            'reason' => $warehouse['reason'],
+        ];
+    }
+
+    return [
+        'available' => round($total, 3),
+        'warehouse_stock' => $details,
+    ];
+}
+
+/**
+ * Tìm kho đủ toàn bộ nguyên liệu của yêu cầu.
+ */
+function materialSuitableWarehouses(
+    array $overview,
+    array $requirements
+): array {
+
+    if (!$requirements) {
+        return [];
+    }
+
+    $result = [];
+
+    foreach ($overview as $warehouse) {
+
+        if (!$warehouse['eligible']) {
+            continue;
+        }
+
+        $enough = true;
+
+        foreach ($requirements as $productId => $required) {
+
+            $available = (float) (
+                $warehouse['stock'][(int) $productId] ?? 0
+            );
+
+            if ($available + 0.0005 < $required) {
+                $enough = false;
+                break;
+            }
+        }
+
+        if ($enough) {
+            $result[] = $warehouse['code'];
+        }
+    }
+
+    return $result;
+}

@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/wms_helpers.php';
+require_once __DIR__ . '/../../includes/material_allocation_helpers.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -21,7 +22,7 @@ if (currentUser() === null) {
     ]);
 }
 
-if (!canAccessPage('production_planning') || !hasRole(ROLE_PLANNING)) {
+if (!canAccessPage('production_planning') || !hasRole(ROLE_PLANNING, ROLE_MANAGER)) {
     sendJson(403, [
         'success' => false,
         'message' => 'Bạn không có quyền lập kế hoạch sản xuất.'
@@ -61,29 +62,37 @@ if (
             b.material_id,
             m.name AS material_name,
             m.unit,
-            b.quantity_per_unit,
-            COALESCE(stock.available, 0) AS available
+            b.quantity_per_unit
         FROM production_bom b
         JOIN products m
             ON m.id = b.material_id
            AND m.type = 'RAW_MATERIAL'
-        LEFT JOIN (
-            SELECT
-                product_id,
-                SUM(quantity - reserved_quantity) AS available
-            FROM inventory
-            GROUP BY product_id
-        ) stock
-            ON stock.product_id = b.material_id
+
         WHERE b.product_id = ?
         ORDER BY b.material_id
     ");
 
     $stmt->execute([$productId]);
 
+    $materials = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $stockOverview = materialStockOverview($pdo);
+
+    foreach ($materials as &$material) {
+
+        $material = array_merge(
+            $material,
+            materialStockForProduct(
+                $stockOverview,
+                (int) $material['material_id']
+            )
+        );
+    }
+
+    unset($material);
+
     sendJson(200, [
         'success' => true,
-        'materials' => $stmt->fetchAll()
+        'materials' => $materials
     ]);
 }
     // Đọc danh sách kế hoạch.
@@ -108,9 +117,31 @@ if (
             ORDER BY pp.id DESC
         ");
 
+        $plans = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $shortages = $pdo->query(
+            "SELECT s.*, p.sku, p.name AS material_name, p.unit
+             FROM production_plan_shortages s
+             JOIN products p ON p.id = s.material_id
+             ORDER BY s.material_id"
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        $shortagesByPlan = [];
+
+        foreach ($shortages as $row) {
+            $shortagesByPlan[(int) $row['production_plan_id']][] = $row;
+        }
+
+        foreach ($plans as &$plan) {
+            $plan['shortages'] =
+                $shortagesByPlan[(int) $plan['id']] ?? [];
+        }
+
+        unset($plan);
+
         sendJson(200, [
             'success' => true,
-            'plans' => $stmt->fetchAll()
+            'plans' => $plans
         ]);
     }
 
@@ -127,6 +158,94 @@ if (
         sendJson(403, [
             'success' => false,
             'message' => 'Phiên bảo mật không hợp lệ. Hãy tải lại trang.'
+        ]);
+    }
+
+    $action = $_POST['action'] ?? 'create';
+
+    if ($action === 'approve') {
+        if (!hasRole(ROLE_MANAGER)) {
+            sendJson(403, [
+                'success' => false,
+                'message' => 'Chỉ quản lý kho được phê duyệt kế hoạch.'
+            ]);
+        }
+
+        $planId = filter_var(
+            $_POST['plan_id'] ?? null,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+
+        if (!$planId) {
+            sendJson(422, [
+                'success' => false,
+                'message' => 'Mã kế hoạch không hợp lệ.'
+            ]);
+        }
+
+        $pdo->beginTransaction();
+
+        $query = $pdo->prepare(
+            "SELECT pp.id, pp.status, w.status AS workshop_status
+             FROM production_plans pp
+             LEFT JOIN workshops w ON w.id = pp.workshop_id
+             WHERE pp.id = ?
+             FOR UPDATE"
+        );
+
+        $query->execute([$planId]);
+        $plan = $query->fetch();
+
+        if (
+            !$plan
+            || $plan['status'] !== 'PENDING_APPROVAL'
+            || $plan['workshop_status'] !== 'ACTIVE'
+        ) {
+            $pdo->rollBack();
+
+            sendJson(422, [
+                'success' => false,
+                'message' => 'Kế hoạch không còn chờ duyệt hoặc phân xưởng không hoạt động.'
+            ]);
+        }
+
+        $update = $pdo->prepare(
+            "UPDATE production_plans
+             SET status = 'PLANNED'
+             WHERE id = ?
+               AND status = 'PENDING_APPROVAL'"
+        );
+
+        $update->execute([$planId]);
+
+        logAudit(
+            $pdo,
+            'APPROVE',
+            'production_planning',
+            (string) $planId,
+            'Phê duyệt và giao kế hoạch cho phân xưởng.'
+        );
+
+        $pdo->commit();
+
+        sendJson(200, [
+            'success' => true,
+            'message' => 'Đã phê duyệt và giao kế hoạch cho phân xưởng.'
+        ]);
+    }
+
+    if ($action !== 'create') {
+        sendJson(422, [
+            'success' => false,
+            'message' => 'Thao tác không hợp lệ.'
+        ]);
+    }
+
+    if (!hasRole(ROLE_PLANNING)) {
+        sendJson(403, [
+            'success' => false,
+            'message' => 'Chỉ bộ phận lập kế hoạch được tạo kế hoạch.'
         ]);
     }
 
@@ -287,6 +406,72 @@ if (
         }
     }
 
+    $bomQuery = $pdo->prepare(
+        "SELECT b.material_id, b.quantity_per_unit,
+                p.type, p.status
+         FROM production_bom b
+         JOIN products p ON p.id = b.material_id
+         WHERE b.product_id = ?"
+    );
+
+    $bomQuery->execute([$productId]);
+    $bom = $bomQuery->fetchAll(PDO::FETCH_ASSOC);
+
+    if (!$bom) {
+        $pdo->rollBack();
+
+        sendJson(422, [
+            'success' => false,
+            'message' => 'Sản phẩm chưa có định mức nguyên liệu.'
+        ]);
+    }
+
+    $stockOverview = materialStockOverview($pdo);
+    $missingMaterials = [];
+
+    foreach ($bom as $material) {
+        if (
+            $material['type'] !== 'RAW_MATERIAL'
+            || $material['status'] !== 'ACTIVE'
+            || (float) $material['quantity_per_unit'] <= 0
+        ) {
+            $pdo->rollBack();
+
+            sendJson(422, [
+                'success' => false,
+                'message' => 'Định mức nguyên liệu không hợp lệ.'
+            ]);
+        }
+
+        $materialId = (int) $material['material_id'];
+
+        $required = round(
+            (float) $material['quantity_per_unit'] * $quantity,
+            6
+        );
+
+        $stock = materialStockForProduct(
+            $stockOverview,
+            $materialId
+        );
+
+        $available = (float) $stock['available'];
+
+        $shortage = round(
+            max(0, $required - $available),
+            6
+        );
+
+        if ($shortage > 0) {
+            $missingMaterials[] = [
+                'material_id' => $materialId,
+                'required' => $required,
+                'available' => $available,
+                'shortage' => $shortage
+            ];
+        }
+    }
+
     // Mã ngẫu nhiên để hạn chế trùng kế hoạch.
     $planCode = 'KHSX-' . date('Y') . '-'
         . strtoupper(bin2hex(random_bytes(6)));
@@ -296,7 +481,7 @@ if (
             (plan_code, product_id, workshop_id, planned_quantity,
              start_date, end_date, status, order_code, created_by, notes)
         VALUES
-            (?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?, ?)
+            (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?)
     ");
 
     $stmt->execute([
@@ -311,12 +496,43 @@ if (
         $note !== '' ? $note : null
     ]);
     $planId = (int) $pdo->lastInsertId();
+
+    $insertShortage = $pdo->prepare(
+        "INSERT INTO production_plan_shortages
+            (production_plan_id, material_id,
+             required_quantity, available_quantity,
+             shortage_quantity)
+         VALUES (?, ?, ?, ?, ?)"
+    );
+
+    foreach ($missingMaterials as $material) {
+        $insertShortage->execute([
+            $planId,
+            $material['material_id'],
+            $material['required'],
+            $material['available'],
+            $material['shortage']
+        ]);
+    }
+
+    logAudit(
+        $pdo,
+        'CREATE',
+        'production_planning',
+        (string) $planId,
+        [
+            'status' => 'PENDING_APPROVAL',
+            'shortage_count' => count($missingMaterials)
+        ]
+    );
+
     $pdo->commit();
 
     sendJson(201, [
         'success' => true,
         'plan_created' => true,
-        'message' => 'Đã lưu kế hoạch vào MySQL.',
+        'message' => 'Đã gửi kế hoạch chờ phê duyệt. Số nguyên liệu cần bổ sung: '
+    . count($missingMaterials),
         'id' => $planId,
         'plan_code' => $planCode
     ]);

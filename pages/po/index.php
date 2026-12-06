@@ -1272,6 +1272,122 @@ include __DIR__ . '/../../includes/navbar.php';
 
 <div class="page-container">
 
+<?php if (hasRole(ROLE_PROCUREMENT, ROLE_MANAGER)): ?>
+
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-header bg-white fw-bold">
+            <i class="fa-solid fa-triangle-exclamation text-warning me-2"></i>
+            Nhu cầu bổ sung nguyên liệu từ kế hoạch sản xuất
+        </div>
+
+        <div class="card-body">
+
+            <p class="text-muted small">
+                Số lượng thiếu được ghi nhận tại thời điểm lập kế hoạch.
+                Cần kiểm tra lại tồn kho trước khi lập đơn mua.
+            </p>
+
+            <?php
+            $planShortages = [];
+            $shortageError = false;
+
+            try {
+                if (!$pdo instanceof PDO) {
+                    throw new RuntimeException('Không kết nối CSDL.');
+                }
+
+                $planShortages = $pdo->query(
+                    "SELECT pp.plan_code, pp.status,
+                            p.sku, p.name, p.unit,
+                            s.required_quantity,
+                            s.available_quantity,
+                            s.shortage_quantity,
+                            pp.start_date
+                     FROM production_plan_shortages s
+                     JOIN production_plans pp
+                        ON pp.id = s.production_plan_id
+                     JOIN products p ON p.id = s.material_id
+                     WHERE pp.status IN (
+                        'PENDING_APPROVAL',
+                        'PLANNED',
+                        'IN_PROGRESS'
+                     )
+                     ORDER BY pp.start_date, pp.id, p.sku"
+                )->fetchAll(PDO::FETCH_ASSOC);
+
+            } catch (Throwable $e) {
+                error_log($e->getMessage());
+                $shortageError = true;
+            }
+            ?>
+
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Kế hoạch</th>
+                            <th>Nguyên liệu</th>
+                            <th>Cần dùng</th>
+                            <th>Khả dụng khi lập</th>
+                            <th>Cần bổ sung</th>
+                            <th>Ngày bắt đầu</th>
+                            <th>Trạng thái</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+
+                    <?php foreach ($planShortages as $row): ?>
+                        <tr>
+                            <td><?= wmsEsc($row['plan_code']) ?></td>
+                            <td>
+                                <strong><?= wmsEsc($row['sku']) ?></strong>
+                                <div><?= wmsEsc($row['name']) ?></div>
+                            </td>
+                            <td>
+                                <?= number_format((float) $row['required_quantity'], 3, ',', '.') ?>
+                                <?= wmsEsc($row['unit']) ?>
+                            </td>
+                            <td>
+                                <?= number_format((float) $row['available_quantity'], 3, ',', '.') ?>
+                            </td>
+                            <td class="text-danger fw-bold">
+                                <?= number_format((float) $row['shortage_quantity'], 3, ',', '.') ?>
+                                <?= wmsEsc($row['unit']) ?>
+                            </td>
+                            <td><?= wmsEsc($row['start_date']) ?></td>
+                            <td>
+                                <?php if ($row['status'] === 'PENDING_APPROVAL'): ?>
+                                    <span class="badge bg-warning text-dark">
+                                        Chờ phê duyệt
+                                    </span>
+                                <?php else: ?>
+                                    <span class="badge bg-success">
+                                        Đã phê duyệt
+                                    </span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+
+                    <?php if (!$planShortages): ?>
+                        <tr>
+                            <td colspan="7" class="text-center text-muted">
+                                <?= $shortageError
+                                    ? 'Không tải được nhu cầu bổ sung.'
+                                    : 'Chưa có nhu cầu bổ sung nguyên liệu.' ?>
+                            </td>
+                        </tr>
+                    <?php endif; ?>
+
+                    </tbody>
+                </table>
+            </div>
+
+        </div>
+    </div>
+
+<?php endif; ?>
+
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
 
         <div>

@@ -371,29 +371,32 @@ try {
             b.quantity_per_unit,
             (
                 pp.planned_quantity * b.quantity_per_unit
-            ) AS quantity_required,
-            COALESCE(stock.available, 0) AS available
+            ) AS quantity_required
         FROM production_plans pp
         JOIN production_bom b
             ON b.product_id = pp.product_id
         JOIN products m
             ON m.id = b.material_id
            AND m.type = 'RAW_MATERIAL'
-        LEFT JOIN (
-            SELECT
-                product_id,
-                SUM(quantity - reserved_quantity) AS available
-            FROM inventory
-            GROUP BY product_id
-        ) stock
-            ON stock.product_id = b.material_id
+
         WHERE pp.status = 'PLANNED'
         $planScope
         ORDER BY pp.id DESC, b.material_id
     ");
     $stmt->execute($workshopParams);
 
+    $stockOverview = materialStockOverview($pdo);
+
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
+
+        $item = array_merge(
+            $item,
+            materialStockForProduct(
+                $stockOverview,
+                (int) $item['material_id']
+            )
+        );
+
         $materialsByPlan[(string) $item['plan_id']][] = $item;
     }
 
@@ -495,6 +498,7 @@ try {
                 'SELECT
                     p.sku,
                     p.name AS material_name,
+                    mri.material_id,
                     mri.requested_quantity,
                     mri.quantity_per_unit,
                     mri.unit
@@ -1308,6 +1312,38 @@ include __DIR__ . '/../../includes/navbar.php';
                     Nguyên liệu yêu cầu
                 </h6>
 
+                <?php if ($canApprove && $selectedRequest['status'] === 'PENDING'): ?>
+
+                    <?php
+                    $requirements = [];
+
+                    foreach ($selectedRequestItems as $row) {
+                        $requirements[(int) $row['material_id']] =
+                            (float) $row['requested_quantity'];
+                    }
+
+                    $suitableWarehouses = materialSuitableWarehouses(
+                        $stockOverview,
+                        $requirements
+                    );
+                    ?>
+
+                    <?php if ($suitableWarehouses): ?>
+                        <div class="alert alert-success">
+                            Kho đủ toàn bộ yêu cầu:
+                            <strong>
+                                <?= wmsEsc(implode(', ', $suitableWarehouses)) ?>
+                            </strong>
+                        </div>
+                    <?php else: ?>
+                        <div class="alert alert-warning">
+                            Chưa có kho riêng lẻ đủ toàn bộ nguyên liệu.
+                            Kiểm tra tổng tồn và điều phối bổ sung.
+                        </div>
+                    <?php endif; ?>
+
+                <?php endif; ?>
+
                 <div class="table-responsive mb-4">
 
                     <table class="table table-sm table-bordered align-middle mb-0">
@@ -1334,6 +1370,57 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                     <td>
                                         <?= wmsEsc($item['material_name']) ?>
+
+                                        <?php if ($canApprove && $selectedRequest['status'] === 'PENDING'): ?>
+
+                                            <?php
+                                            $stock = materialStockForProduct(
+                                                $stockOverview,
+                                                (int) $item['material_id']
+                                            );
+
+                                            $shortage = max(
+                                                0,
+                                                (float) $item['requested_quantity']
+                                                - $stock['available']
+                                            );
+                                            ?>
+
+                                            <div class="small mt-2">
+
+                                                <?php foreach ($stock['warehouse_stock'] as $warehouse): ?>
+                                                    <div class="<?= $warehouse['eligible'] ? 'text-muted' : 'text-danger' ?>">
+                                                        <?= wmsEsc($warehouse['code']) ?>:
+                                                        <?= number_format($warehouse['available'], 3, ',', '.') ?>
+                                                        <?= wmsEsc($item['unit']) ?>
+
+                                                        <?php if (!$warehouse['eligible']): ?>
+                                                            (<?= wmsEsc($warehouse['reason']) ?>)
+                                                        <?php endif; ?>
+                                                    </div>
+                                                <?php endforeach; ?>
+
+                                                <strong>
+                                                    Tổng khả dụng:
+                                                    <?= number_format($stock['available'], 3, ',', '.') ?>
+                                                    <?= wmsEsc($item['unit']) ?>
+                                                </strong>
+
+                                                <?php if ($shortage > 0.0005): ?>
+                                                    <div class="text-danger fw-bold">
+                                                        Thiếu
+                                                        <?= number_format($shortage, 3, ',', '.') ?>
+                                                        <?= wmsEsc($item['unit']) ?>
+                                                    </div>
+                                                <?php else: ?>
+                                                    <div class="text-success fw-bold">
+                                                        Đủ tổng tồn
+                                                    </div>
+                                                <?php endif; ?>
+
+                                            </div>
+
+                                        <?php endif; ?>
                                     </td>
 
                                     <td class="text-end">
@@ -1684,7 +1771,17 @@ document.addEventListener('DOMContentLoaded', function () {
                             </td>
 
                             <td class="text-end">
-                                ${formatNumber(available)}
+                                <strong>${formatNumber(available)}</strong>
+
+                                <div class="small text-muted mt-1">
+                                    ${(item.warehouse_stock || []).map(w => `
+                                        <div class="${w.eligible ? '' : 'text-danger'}">
+                                            ${escapeHtml(w.code)}:
+                                            ${formatNumber(w.available)}
+                                            ${w.eligible ? '' : '(' + escapeHtml(w.reason) + ')'}
+                                        </div>
+                                    `).join('')}
+                                </div>
                             </td>
 
                             <td>
@@ -1692,7 +1789,10 @@ document.addEventListener('DOMContentLoaded', function () {
                                     ? 'bg-success'
                                     : 'bg-warning text-dark'
                                 }">
-                                    ${enough ? 'Đủ tồn' : 'Thiếu tồn'}
+                                    ${enough
+                                        ? 'Đủ tổng tồn'
+                                        : 'Thiếu ' + formatNumber(required - available)
+                                    }
                                 </span>
                             </td>
 
