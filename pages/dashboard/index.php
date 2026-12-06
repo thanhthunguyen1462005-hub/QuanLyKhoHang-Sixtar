@@ -176,6 +176,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                 "SELECT d.record_code,
                         d.quantity,
                         d.status,
+                        d.disposition,
                         d.created_at,
                         p.sku,
                         p.name,
@@ -190,6 +191,44 @@ if ($currentUser['role'] === ROLE_STAFF) {
 
             $stmt->execute($defectiveParams);
             $staffRecentDefective = $stmt->fetchAll();
+
+            // Thống kê tồn kho cách ly theo QC
+            $stmt = $pdo->prepare(
+                "SELECT
+                    COUNT(DISTINCT CASE WHEN l.qc_status = 'PENDING'
+                        THEN l.id END) AS pending_lots,
+                    COUNT(DISTINCT CASE WHEN l.qc_status = 'REJECTED'
+                        THEN l.id END) AS rejected_lots,
+                    COUNT(DISTINCT CASE WHEN l.qc_status = 'PASSED'
+                        THEN l.id END) AS passed_lots
+                 FROM inventory i
+                 JOIN product_lots l ON l.id = i.lot_id
+                 WHERE i.warehouse_id = ?
+                   AND i.quantity > 0"
+            );
+
+            $stmt->execute([$warehouseId]);
+            $quarantineStats = $stmt->fetch();
+
+            // Hàng thực tế đang tồn trong kho cách ly
+            $stmt = $pdo->prepare(
+                "SELECT p.sku, p.name, p.unit,
+                        l.lot_number, l.qc_status,
+                        l.expiry_date,
+                        wl.location_code,
+                        i.quantity
+                 FROM inventory i
+                 JOIN products p ON p.id = i.product_id
+                 JOIN product_lots l ON l.id = i.lot_id
+                 JOIN warehouse_locations wl ON wl.id = i.location_id
+                 WHERE i.warehouse_id = ?
+                   AND i.quantity > 0
+                 ORDER BY l.expiry_date, p.sku, wl.location_code
+                 LIMIT 8"
+            );
+
+            $stmt->execute([$warehouseId]);
+            $quarantineItems = $stmt->fetchAll();
         }
 
         // Lô sắp hết hạn trong 60 ngày
@@ -262,6 +301,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
         $staffRecentDocuments = $stmt->fetchAll();
 
         // Số phiếu nhập xuất hoàn thành trong 7 ngày
+        if (!$isDefective) {
         $stmt = $pdo->prepare(
             "SELECT DATE(receipt_date) AS flow_date,
                     COUNT(*) AS total,
@@ -295,6 +335,39 @@ if ($currentUser['role'] === ROLE_STAFF) {
         );
 
         $stmt->execute([$warehouseId, $warehouseId]);
+
+        } else {
+            // Thống kê chứng từ thực tế làm biến động kho cách ly
+            $stmt = $pdo->prepare(
+                "SELECT DATE(created_at) AS flow_date,
+                        COUNT(DISTINCT reference_type, reference_id) AS total,
+                        CASE
+                            WHEN quantity_delta > 0 THEN 'receipt'
+                            ELSE 'issue'
+                        END AS flow_type
+                 FROM stock_movements
+                 WHERE warehouse_id = ?
+                   AND created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
+                   AND created_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+                   AND (
+                       (
+                           movement_type IN (
+                               'RECEIPT', 'RETURN_IN', 'TRANSFER_IN'
+                           )
+                           AND quantity_delta > 0
+                       )
+                       OR (
+                           movement_type IN (
+                               'ISSUE', 'DISPOSAL', 'TRANSFER_OUT'
+                           )
+                           AND quantity_delta < 0
+                       )
+                   )
+                 GROUP BY DATE(created_at), flow_type"
+            );
+
+            $stmt->execute([$warehouseId]);
+        }
 
         $staffFlow = [];
 
@@ -522,7 +595,9 @@ if ($currentUser['role'] === ROLE_STAFF) {
                         <div class="card-header bg-white py-3">
                             <h6 class="fw-bold mb-0">
                                 <i class="fa-solid fa-chart-column text-primary me-2"></i>
-                                Hoạt động nhập - xuất kho
+                                <?= $isDefective
+                                    ? 'Hoạt động tiếp nhận - xuất xử lý hàng lỗi'
+                                    : 'Hoạt động nhập - xuất kho' ?>
                             </h6>
                         </div>
 
@@ -532,7 +607,9 @@ if ($currentUser['role'] === ROLE_STAFF) {
                             </div>
 
                             <div class="small text-muted text-center mt-3">
-                                Số phiếu nhập, xuất hoàn thành trong 7 ngày gần nhất
+                                <?= $isDefective
+                                    ? 'Số chứng từ tiếp nhận, xuất xử lý và điều chuyển thực tế trong 7 ngày gần nhất'
+                                    : 'Số phiếu nhập, xuất hoàn thành trong 7 ngày gần nhất' ?>
                             </div>
                         </div>
                     </div>
@@ -543,11 +620,54 @@ if ($currentUser['role'] === ROLE_STAFF) {
                         <div class="card-header bg-white py-3">
                             <h6 class="fw-bold mb-0">
                                 <i class="fa-solid fa-bell text-warning me-2"></i>
-                                Cảnh báo kho
+                                <?= $isDefective
+                                    ? 'Tình trạng hàng cách ly'
+                                    : 'Cảnh báo kho' ?>
                             </h6>
                         </div>
 
                         <div class="card-body">
+
+                            <?php if ($isDefective): ?>
+
+                                <div class="d-flex justify-content-between align-items-center bg-light rounded-3 p-3 mb-3">
+                                    <div>
+                                        <i class="fa-solid fa-microscope text-warning me-2"></i>
+                                        Lô chờ QC
+                                    </div>
+                                    <h3 class="text-warning fw-bold mb-0">
+                                        <?= (int) $quarantineStats['pending_lots'] ?>
+                                    </h3>
+                                </div>
+
+                                <div class="d-flex justify-content-between align-items-center bg-light rounded-3 p-3 mb-3">
+                                    <div>
+                                        <i class="fa-solid fa-circle-xmark text-danger me-2"></i>
+                                        Lô không đạt QC
+                                    </div>
+                                    <h3 class="text-danger fw-bold mb-0">
+                                        <?= (int) $quarantineStats['rejected_lots'] ?>
+                                    </h3>
+                                </div>
+
+                                <div class="d-flex justify-content-between align-items-center bg-light rounded-3 p-3 mb-3">
+                                    <div>
+                                        <i class="fa-solid fa-box text-info me-2"></i>
+                                        Lô có QC đạt, vẫn đang cách ly
+                                    </div>
+                                    <h3 class="text-info fw-bold mb-0">
+                                        <?= (int) $quarantineStats['passed_lots'] ?>
+                                    </h3>
+                                </div>
+
+                                <div class="alert alert-warning mb-0 small">
+                                    <i class="fa-solid fa-shield-halved me-2"></i>
+                                    Hàng trong kho cách ly không được tự ý
+                                    cấp phát hoặc xuất bán. Phải xử lý theo
+                                    hồ sơ và chứng từ được phê duyệt.
+                                </div>
+
+                            <?php else: ?>
 
                             <div class="d-flex align-items-center justify-content-between p-3 rounded-3 bg-light mb-3">
                                 <div>
@@ -590,11 +710,196 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                 </div>
                             <?php endif; ?>
 
+                            <?php endif; ?>
+
                         </div>
                     </div>
                 </div>
 
             </div>
+
+            <?php if ($isDefective): ?>
+
+            <!-- TỒN KHO CÁCH LY -->
+            <div class="card border-0 shadow-sm mb-4">
+                <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+                    <h6 class="fw-bold mb-0">
+                        <i class="fa-solid fa-boxes-stacked text-danger me-2"></i>
+                        Hàng đang tồn trong kho cách ly
+                    </h6>
+
+                    <a href="<?= BASE_URL ?>/pages/inventory/"
+                       class="small text-decoration-none">
+                        Xem toàn bộ tồn kho &rarr;
+                    </a>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" data-paginate="false">
+                        <thead>
+                            <tr>
+                                <th>Mã hàng</th>
+                                <th>Tên hàng hóa</th>
+                                <th>Số lô</th>
+                                <th>Vị trí</th>
+                                <th>Số lượng tồn</th>
+                                <th>Hạn sử dụng</th>
+                                <th>Trạng thái QC</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+                            <?php
+                            $quarantineQcLabels = [
+                                'PENDING' => ['Chờ QC', 'warning'],
+                                'REJECTED' => ['Không đạt', 'danger'],
+                                'PASSED' => ['Đạt QC', 'success']
+                            ];
+                            ?>
+
+                            <?php foreach ($quarantineItems as $item): ?>
+
+                                <?php
+                                $qc = $quarantineQcLabels[$item['qc_status']]
+                                    ?? [$item['qc_status'], 'secondary'];
+                                ?>
+
+                                <tr>
+                                    <td class="fw-semibold">
+                                        <?= wmsEsc($item['sku']) ?>
+                                    </td>
+                                    <td><?= wmsEsc($item['name']) ?></td>
+                                    <td><?= wmsEsc($item['lot_number']) ?></td>
+                                    <td>
+                                        <code><?= wmsEsc($item['location_code']) ?></code>
+                                    </td>
+                                    <td class="fw-bold text-danger">
+                                        <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                        <?= wmsEsc($item['unit']) ?>
+                                    </td>
+                                    <td>
+                                        <?= date('d/m/Y', strtotime($item['expiry_date'])) ?>
+                                    </td>
+                                    <td>
+                                        <span class="badge bg-<?= $qc[1] ?>">
+                                            <?= wmsEsc($qc[0]) ?>
+                                        </span>
+                                    </td>
+                                </tr>
+
+                            <?php endforeach; ?>
+
+                            <?php if (!$quarantineItems): ?>
+                                <tr>
+                                    <td colspan="7" class="text-center text-muted py-4">
+                                        Hiện chưa có hàng tồn trong kho cách ly.
+                                    </td>
+                                </tr>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- HỒ SƠ HÀNG LỖI -->
+            <div class="card border-0 shadow-sm mb-4">
+                <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+                    <h6 class="fw-bold mb-0">
+                        <i class="fa-solid fa-triangle-exclamation text-warning me-2"></i>
+                        Hồ sơ hàng lỗi gần đây
+                    </h6>
+
+                    <a href="<?= BASE_URL ?>/pages/defective/"
+                       class="small text-decoration-none">
+                        Xem tất cả &rarr;
+                    </a>
+                </div>
+
+                <?php
+                $defectStatusLabels = [
+                    'OPEN' => ['Chờ kiểm định', 'warning'],
+                    'QC_DONE' => ['Đã kiểm định', 'primary'],
+                    'COMPLETED' => ['Đã đóng hồ sơ', 'success'],
+                    'CANCELLED' => ['Đã hủy hồ sơ', 'secondary']
+                ];
+
+                $defectDispositionLabels = [
+                    'PENDING_QC' => 'Chờ kiểm định',
+                    'RETURN_TO_SUPPLIER' => 'Trả nhà cung cấp',
+                    'REWORK_WORKSHOP' => 'Chuyển xưởng tái chế',
+                    'RESTOCK_GOODS' => 'Đề xuất nhập lại',
+                    'MOVE_TO_DEFECTIVE' => 'Chuyển kho cách ly',
+                    'DISPOSED' => 'Hủy hàng',
+                    'MULTIPLE' => 'Nhiều phương án'
+                ];
+                ?>
+
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" data-paginate="false">
+                        <thead>
+                            <tr>
+                                <th>Mã hồ sơ</th>
+                                <th>Hàng hóa</th>
+                                <th>Số lượng hồ sơ</th>
+                                <th>Phương án xử lý</th>
+                                <th>Ngày lập</th>
+                                <th>Trạng thái</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+                            <?php foreach ($staffRecentDefective as $item): ?>
+
+                                <?php
+                                $status = $defectStatusLabels[$item['status']]
+                                    ?? [$item['status'], 'secondary'];
+                                ?>
+
+                                <tr>
+                                    <td class="fw-semibold text-primary">
+                                        <?= wmsEsc($item['record_code']) ?>
+                                    </td>
+                                    <td>
+                                        <strong><?= wmsEsc($item['sku']) ?></strong>
+                                        <div class="small text-muted">
+                                            <?= wmsEsc($item['name']) ?>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                        <?= wmsEsc($item['unit']) ?>
+                                    </td>
+                                    <td>
+                                        <?= wmsEsc(
+                                            $defectDispositionLabels[$item['disposition']]
+                                            ?? $item['disposition']
+                                        ) ?>
+                                    </td>
+                                    <td>
+                                        <?= date('d/m/Y H:i', strtotime($item['created_at'])) ?>
+                                    </td>
+                                    <td>
+                                        <span class="badge bg-<?= $status[1] ?>">
+                                            <?= wmsEsc($status[0]) ?>
+                                        </span>
+                                    </td>
+                                </tr>
+
+                            <?php endforeach; ?>
+
+                            <?php if (!$staffRecentDefective): ?>
+                                <tr>
+                                    <td colspan="6" class="text-center text-muted py-4">
+                                        Chưa có hồ sơ hàng lỗi thuộc kho này.
+                                    </td>
+                                </tr>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <?php else: ?>
 
             <!-- DANH SÁCH LÔ CẬN HẠN -->
             <div class="card border-0 shadow-sm mb-4">
@@ -671,6 +976,8 @@ if ($currentUser['role'] === ROLE_STAFF) {
                     </table>
                 </div>
             </div>
+
+            <?php endif; ?>
 
             <!-- CHỨNG TỪ GẦN ĐÂY -->
             <?php
@@ -783,13 +1090,13 @@ if ($currentUser['role'] === ROLE_STAFF) {
                             labels: <?= json_encode($staffChartLabels) ?>,
                             datasets: [
                                 {
-                                    label: 'Phiếu nhập',
+                                    label: <?= json_encode($isDefective ? 'Tiếp nhận hàng lỗi' : 'Phiếu nhập') ?>,
                                     data: <?= json_encode($staffChartReceipts) ?>,
                                     backgroundColor: '#2563eb',
                                     borderRadius: 5
                                 },
                                 {
-                                    label: 'Phiếu xuất',
+                                    label: <?= json_encode($isDefective ? 'Xuất xử lý hàng lỗi' : 'Phiếu xuất') ?>,
                                     data: <?= json_encode($staffChartIssues) ?>,
                                     backgroundColor: '#f59e0b',
                                     borderRadius: 5
