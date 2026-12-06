@@ -495,3 +495,30 @@ function getAlertSummary(?PDO $pdo): array
         return $empty;
     }
 }
+
+/**
+ * Trả về danh sách biên bản đang kiểm đếm (IN_PROGRESS) mà người dùng hiện tại được phân công đếm chéo.
+ * Dùng để khóa tra cứu tồn kho nhằm giữ nguyên tắc kiểm đếm mù, chống gian lận.
+ */
+function getActiveAuditCountingAssignments(?PDO $pdo, int $userId): array
+{
+    if (!$pdo instanceof PDO || $userId <= 0) {
+        return [];
+    }
+
+    try {
+        $stmt = $pdo->prepare(
+            "SELECT a.id, a.audit_code, a.warehouse_id, w.code AS warehouse_code, w.name AS warehouse_name
+             FROM inventory_audits a
+             INNER JOIN warehouses w ON w.id = a.warehouse_id
+             WHERE a.counter_user_id = :user_id
+               AND a.status = 'IN_PROGRESS'
+             ORDER BY a.id ASC"
+        );
+        $stmt->execute(['user_id' => $userId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        error_log('Active audit assignment check failed: ' . $e->getMessage());
+        return [];
+    }
+}

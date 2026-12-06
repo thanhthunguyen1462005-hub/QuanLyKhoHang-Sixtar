@@ -63,9 +63,21 @@ if (!$isValidDate($expiryFrom) || !$isValidDate($expiryTo)) {
 }
 
 $pdo = Database::getConnection();
+$activeAuditAssignments = getActiveAuditCountingAssignments(
+    $pdo,
+    (int) (currentUser()['id'] ?? 0)
+);
+$auditBlindLockActive = $activeAuditAssignments !== [];
+
+if ($auditBlindLockActive && $exportCsv) {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=UTF-8');
+    exit('Tài khoản của bạn đang trong phiên kiểm kê mù nên tạm khóa xuất dữ liệu tồn kho.');
+}
+
 if ($pdo === null) {
     $pageError = 'Không thể kết nối cơ sở dữ liệu. Tra cứu tồn kho cần MySQL đang hoạt động.';
-} else {
+} elseif (!$auditBlindLockActive) {
     try {
         $staffWarehouse = staffWarehouseId();
 
@@ -322,6 +334,33 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="alert alert-warning" role="alert"><?= htmlspecialchars($filterError, ENT_QUOTES, 'UTF-8') ?></div>
     <?php endif; ?>
 
+    <?php if ($auditBlindLockActive): ?>
+        <?php
+        $assignedCodes = array_map(
+            static fn(array $a): string => $a['audit_code'] . ' (' . $a['warehouse_code'] . ')',
+            $activeAuditAssignments
+        );
+        ?>
+        <div class="card border-warning shadow-sm mb-4">
+            <div class="card-body p-4">
+                <h5 class="fw-bold text-warning-emphasis mb-2">
+                    <i class="fa-solid fa-eye-slash me-2"></i>Tạm khóa tra cứu tồn kho trong lúc kiểm kê
+                </h5>
+                <p class="mb-2">
+                    Tài khoản của bạn hiện đang được phân công kiểm đếm cho biên bản:
+                    <strong><?= htmlspecialchars(implode(', ', $assignedCodes), ENT_QUOTES, 'UTF-8') ?></strong>.
+                </p>
+                <p class="text-muted small mb-3">
+                    Để đảm bảo nguyên tắc kiểm đếm mù (không xem trước số lượng tồn kho sổ sách) và phòng chống gian lận,
+                    hệ thống tạm ẩn toàn bộ chức năng tra cứu và xuất số liệu tồn kho cho đến khi bạn hoàn tất gửi biên bản kiểm kê.
+                </p>
+                <a href="<?= BASE_URL ?>/pages/audits/" class="btn btn-primary btn-sm">
+                    <i class="fa-solid fa-clipboard-check me-1"></i>Đi tới Kiểm kê &amp; Cân bằng để nhập số đếm
+                </a>
+            </div>
+        </div>
+    <?php else: ?>
+
     <form method="get" class="card border-0 shadow-sm mb-4">
         <div class="card-body p-3">
             <div class="row g-2">
@@ -569,6 +608,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 </li>
             </ul>
         </nav>
+    <?php endif; ?>
     <?php endif; ?>
 </div>
 

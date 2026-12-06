@@ -10,6 +10,11 @@ requirePageAccess('products');
 $pdo = Database::getConnection();
 $canManage = hasRole(ROLE_MANAGER);
 $staffWarehouse = staffWarehouseId();
+$activeAuditAssignments = getActiveAuditCountingAssignments(
+    $pdo,
+    (int) (currentUser()['id'] ?? 0)
+);
+$hideStockForAudit = $activeAuditAssignments !== [];
 $tab = ($_GET['tab'] ?? 'products') === 'lots' ? 'lots' : 'products';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -271,6 +276,13 @@ include __DIR__ . '/../../includes/navbar.php';
         </div>
     <?php endif; ?>
 
+    <?php if ($hideStockForAudit): ?>
+        <div class="alert alert-warning" role="alert">
+            <i class="fa-solid fa-eye-slash me-2"></i>
+            Bạn đang thực hiện kiểm kê mù nên số liệu tồn kho tạm thời được ẩn để đảm bảo tính khách quan.
+        </div>
+    <?php endif; ?>
+
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
         <ul class="nav nav-pills">
             <li class="nav-item">
@@ -333,10 +345,14 @@ include __DIR__ . '/../../includes/navbar.php';
                                 </td>
                                 <td><?= wmsEsc($p['unit']) ?></td>
                                 <td class="text-center">
-                                    <span
-                                        class="fw-bold <?= (int) $p['total_stock'] < (int) $p['min_stock'] ? 'text-danger' : 'text-primary' ?>">
-                                        <?= number_format((int) $p['total_stock']) ?>
-                                    </span>
+                                    <?php if ($hideStockForAudit): ?>
+                                        <span class="badge bg-warning-subtle text-warning-emphasis">Đang ẩn khi kiểm kê</span>
+                                    <?php else: ?>
+                                        <span
+                                            class="fw-bold <?= (int) $p['total_stock'] < (int) $p['min_stock'] ? 'text-danger' : 'text-primary' ?>">
+                                            <?= number_format((int) $p['total_stock']) ?>
+                                        </span>
+                                    <?php endif; ?>
                                     <div class="small text-muted">Min: <?= number_format((int) $p['min_stock']) ?> / Max:
                                         <?= number_format((int) $p['max_stock']) ?>
                                     </div>
@@ -416,8 +432,13 @@ include __DIR__ . '/../../includes/navbar.php';
                                     ?>
                                     <span class="badge <?= $qcBadge ?>"><?= $qcText ?></span>
                                 </td>
-                                <td class="text-end fw-bold"><?= number_format((int) $lot['lot_stock']) ?>
-                                    <?= wmsEsc($lot['unit']) ?>
+                                <td class="text-end fw-bold">
+                                    <?php if ($hideStockForAudit): ?>
+                                        <span class="badge bg-warning-subtle text-warning-emphasis">Đang ẩn khi kiểm kê</span>
+                                    <?php else: ?>
+                                        <?= number_format((int) $lot['lot_stock']) ?>
+                                        <?= wmsEsc($lot['unit']) ?>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
