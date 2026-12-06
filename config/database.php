@@ -83,11 +83,12 @@ class Database
                 }
 
                 self::$instance = new PDO($dsn, DB_USER, DB_PASS, $options);
-                // Chuẩn hóa sql_mode phiên làm việc để tương thích giữa MySQL 8 cloud (Aiven bật ANSI_QUOTES/ONLY_FULL_GROUP_BY) và XAMPP MariaDB
+                // Chuẩn hóa sql_mode và múi giờ (+07:00) để đồng bộ giữa MySQL cloud (Aiven UTC) và XAMPP local
                 try {
                     self::$instance->exec(
                         "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'"
                     );
+                    self::$instance->exec("SET time_zone = '+07:00'");
                 } catch (PDOException $modeEx) {
                     error_log("Database sql_mode setup skipped: " . $modeEx->getMessage());
                 }

@@ -4,6 +4,10 @@
  * Bao gồm 9 Vai trò (Actors), 11 Kho chuẩn FR-02, Trạng thái chứng từ FR-19
  */
 
+if (date_default_timezone_get() !== 'Asia/Ho_Chi_Minh') {
+    date_default_timezone_set('Asia/Ho_Chi_Minh');
+}
+
 // Tự động nhận diện Base URL theo thư mục triển khai (vd: /QuanLyKhoHang-Sixtar, /QuanLyKhoHang, hoặc '' ở root)
 function detectBaseUrl(): string
 {
@@ -133,7 +137,7 @@ const PAGE_ROLE_ACCESS = [
     'production_planning' => [ROLE_PLANNING, ROLE_MANAGER],
     'production_output' => [ROLE_WORKSHOP],
     'material_requests' => [ROLE_MANAGER, ROLE_WORKSHOP, ROLE_PLANNING],
-    'audits' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF],
+    'audits' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF, ROLE_QC],
     'documents' => [ROLE_DIRECTOR, ROLE_MANAGER, ROLE_STAFF, ROLE_QC, ROLE_PROCUREMENT, ROLE_WORKSHOP, ROLE_PLANNING, ROLE_SALES],
     'reports' => [ROLE_DIRECTOR, ROLE_MANAGER],
     'audit_logs' => [ROLE_DIRECTOR, ROLE_MANAGER],

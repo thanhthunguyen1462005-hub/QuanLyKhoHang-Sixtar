@@ -94,15 +94,18 @@ function auditReportEligibilitySql(): string
               )
         )
 
-        AND NOT EXISTS (
-            SELECT 1
-            FROM inventory_audits a
-            WHERE a.batch_id = b.id
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM inventory_audit_items ai
-                  WHERE ai.audit_id = a.id
-              )
+        AND (
+            b.audit_type = 'PERIODIC'
+            OR NOT EXISTS (
+                SELECT 1
+                FROM inventory_audits a
+                WHERE a.batch_id = b.id
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM inventory_audit_items ai
+                      WHERE ai.audit_id = a.id
+                  )
+            )
         )
 
         AND NOT EXISTS (
@@ -195,6 +198,7 @@ function buildAuditReport(PDO $pdo, int $batchId): array
             a.warehouse_id,
             w.code AS warehouse_code,
             w.name AS warehouse_name,
+            ai.id AS item_id,
             ai.product_id,
             ai.lot_id,
             p.sku,
@@ -209,9 +213,9 @@ function buildAuditReport(PDO $pdo, int $batchId): array
          FROM inventory_audits a
          INNER JOIN warehouses w
             ON w.id = a.warehouse_id
-         INNER JOIN inventory_audit_items ai
+         LEFT JOIN inventory_audit_items ai
             ON ai.audit_id = a.id
-         INNER JOIN products p
+         LEFT JOIN products p
             ON p.id = ai.product_id
          LEFT JOIN product_lots l
             ON l.id = ai.lot_id
@@ -247,14 +251,6 @@ function buildAuditReport(PDO $pdo, int $batchId): array
         $warehouseId = (int) $row['warehouse_id'];
         $auditId = (int) $row['audit_id'];
 
-        $systemQty = (float) $row['system_quantity'];
-        $actualQty = (float) $row['actual_quantity'];
-
-        $difference = round(
-            $actualQty - $systemQty,
-            3
-        );
-
         $auditIds[$auditId] = true;
 
         if (!isset($warehouseSummary[$warehouseId])) {
@@ -273,6 +269,18 @@ function buildAuditReport(PDO $pdo, int $batchId): array
 
         $warehouseSummary[$warehouseId]['audit_codes'][$auditId]
             = $row['audit_code'];
+
+        if ($row['item_id'] === null) {
+            continue;
+        }
+
+        $systemQty = (float) $row['system_quantity'];
+        $actualQty = (float) $row['actual_quantity'];
+
+        $difference = round(
+            $actualQty - $systemQty,
+            3
+        );
 
         $warehouseSummary[$warehouseId]['total_lines']++;
 

@@ -8,6 +8,32 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/wms_helpers.php';
 requirePageAccess('audits');
 
+function assertAuditCounterAccess(array $audit, array $user): void
+{
+    if (!in_array($user['role'] ?? '', [ROLE_STAFF, ROLE_QC], true)) {
+        throw new DomainException(
+            'Chỉ nhân viên kiểm kê chéo hoặc QA/QC được phân công mới được nhập kết quả đếm.'
+        );
+    }
+
+    $counterUserId = (int) ($audit['counter_user_id'] ?? 0);
+
+    if ($counterUserId <= 0 || $counterUserId !== (int) ($user['id'] ?? 0)) {
+        throw new DomainException(
+            'Bạn không phải người được phân công kiểm kê chéo cho biên bản này.'
+        );
+    }
+
+    if (
+        ($user['warehouse_id'] ?? null) !== null
+        && (int) $user['warehouse_id'] === (int) ($audit['warehouse_id'] ?? 0)
+    ) {
+        throw new DomainException(
+            'Nhân viên phụ trách kho không được tự kiểm kê kho của mình (nguyên tắc kiểm kê chéo).'
+        );
+    }
+}
+
 $pdo = Database::getConnection();
 $batchActivationError = '';
 
@@ -313,7 +339,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     'IN_PROGRESS',
                                     'WAITING_MANAGER',
                                     'WAITING_DIRECTOR'
-                                )) AS open_count
+                                )) AS open_count,
+                                COUNT(DISTINCT CASE
+                                    WHEN status IN ('APPROVED', 'BALANCED') THEN warehouse_id
+                                END) AS approved_warehouse_count
                          FROM inventory_audits
                          WHERE batch_id = :batch_id"
                     );
@@ -332,6 +361,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         throw new DomainException(
                             'Cần có ít nhất một biên bản và tất cả biên bản phải được xử lý xong trước khi kết thúc đợt.'
                         );
+                    }
+
+                    $batchTypeQuery = $pdo->prepare(
+                        'SELECT audit_type FROM audit_batches WHERE id = :id'
+                    );
+                    $batchTypeQuery->execute(['id' => $batchId]);
+                    $completedBatchType = (string) $batchTypeQuery->fetchColumn();
+
+                    if ($completedBatchType === 'PERIODIC') {
+                        $activeWhCount = (int) $pdo->query(
+                            "SELECT COUNT(*) FROM warehouses WHERE status = 'ACTIVE'"
+                        )->fetchColumn();
+
+                        if ((int) $auditState['approved_warehouse_count'] < $activeWhCount) {
+                            throw new DomainException(
+                                'Đợt kiểm kê định kỳ bắt buộc phải có biên bản được phê duyệt cho toàn bộ '
+                                . $activeWhCount
+                                . ' kho đang hoạt động trước khi kết thúc đợt.'
+                            );
+                        }
                     }
 
                     $updateBatch = $pdo->prepare(
@@ -381,11 +430,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
                 }
 
-                $warehouseId = filter_var(
-                    $_POST['warehouse_id'] ?? null,
-                    FILTER_VALIDATE_INT,
-                    ['options' => ['min_range' => 1]]
-                );
+                $rawWarehouseId = $_POST['warehouse_id'] ?? null;
+                $isBulkAllWarehouses = is_string($rawWarehouseId) && strtoupper(trim($rawWarehouseId)) === 'ALL';
+
+                $warehouseId = $isBulkAllWarehouses
+                    ? null
+                    : filter_var(
+                        $rawWarehouseId,
+                        FILTER_VALIDATE_INT,
+                        ['options' => ['min_range' => 1]]
+                    );
+
+                $rawCounterId = $_POST['counter_user_id'] ?? null;
+                $isAutoCounter = is_string($rawCounterId) && strtoupper(trim($rawCounterId)) === 'AUTO';
+
+                $counterUserId = $isAutoCounter
+                    ? null
+                    : filter_var(
+                        $rawCounterId,
+                        FILTER_VALIDATE_INT,
+                        ['options' => ['min_range' => 1]]
+                    );
 
                 $title = trim(
                     is_string($_POST['title'] ?? null)
@@ -407,7 +472,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     : false;
 
                 if (
-                    $warehouseId === false
+                    (!$isBulkAllWarehouses && $warehouseId === false)
+                    || (!$isAutoCounter && $counterUserId === false)
                     || $title === ''
                     || mb_strlen($title, 'UTF-8') > 200
                     || $date === false
@@ -416,7 +482,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ) {
 
                     throw new DomainException(
-                        'Thông tin biên bản kiểm kê không hợp lệ.'
+                        'Thông tin biên bản kiểm kê hoặc người kiểm kê chéo không hợp lệ.'
                     );
                 }
 
@@ -428,10 +494,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $pdo->beginTransaction();
 
+                $isPeriodicBatch = false;
+
                 if ($batchId !== null) {
 
                     $batchQuery = $pdo->prepare(
-                        'SELECT id, status, start_date, end_date
+                        'SELECT id, audit_type, status, start_date, end_date
                          FROM audit_batches
                          WHERE id = :id FOR UPDATE'
                     );
@@ -454,6 +522,294 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             'Đợt chưa được bắt đầu, đã kết thúc hoặc ngày kiểm kê nằm ngoài thời gian của đợt.'
                         );
                     }
+
+                    $isPeriodicBatch = $batch['audit_type'] === 'PERIODIC';
+                }
+
+                if ($isBulkAllWarehouses && !$isPeriodicBatch) {
+                    throw new DomainException(
+                        'Chỉ đợt kiểm kê định kỳ mới được lập biên bản hàng loạt cho toàn bộ kho. Đợt đột xuất cần chỉ định kho cụ thể.'
+                    );
+                }
+
+                if ($isBulkAllWarehouses) {
+
+                    $activeWarehouses = $pdo->query(
+                        "SELECT id, code, name, status, is_audit_locked
+                         FROM warehouses
+                         WHERE status = 'ACTIVE'
+                         ORDER BY code
+                         FOR UPDATE"
+                    )->fetchAll();
+
+                    if ($activeWarehouses === []) {
+                        throw new DomainException(
+                            'Không có kho đang hoạt động để kiểm kê.'
+                        );
+                    }
+
+                    $coveredWhQuery = $pdo->prepare(
+                        "SELECT DISTINCT warehouse_id
+                         FROM inventory_audits
+                         WHERE batch_id = :batch_id
+                           AND status IN (
+                               'IN_PROGRESS',
+                               'WAITING_MANAGER',
+                               'WAITING_DIRECTOR',
+                               'APPROVED',
+                               'BALANCED'
+                           )
+                         FOR UPDATE"
+                    );
+                    $coveredWhQuery->execute(['batch_id' => $batchId]);
+                    $coveredWhIds = array_map(
+                        'intval',
+                        $coveredWhQuery->fetchAll(PDO::FETCH_COLUMN)
+                    );
+
+                    $targetWarehouses = array_values(array_filter(
+                        $activeWarehouses,
+                        static fn(array $w): bool => !in_array((int) $w['id'], $coveredWhIds, true)
+                    ));
+
+                    if ($targetWarehouses === []) {
+                        throw new DomainException(
+                            'Tất cả các kho đang hoạt động đều đã có biên bản trong đợt kiểm kê định kỳ này.'
+                        );
+                    }
+
+                    $activeAuditCheck = $pdo->prepare(
+                        "SELECT id FROM inventory_audits
+                         WHERE warehouse_id = :warehouse_id
+                           AND status IN (
+                               'IN_PROGRESS',
+                               'WAITING_MANAGER',
+                               'WAITING_DIRECTOR'
+                           )
+                         LIMIT 1 FOR UPDATE"
+                    );
+
+                    $blockedCodes = [];
+                    foreach ($targetWarehouses as $w) {
+                        $activeAuditCheck->execute(['warehouse_id' => (int) $w['id']]);
+                        if ((int) $w['is_audit_locked'] === 1 || $activeAuditCheck->fetchColumn()) {
+                            $blockedCodes[] = $w['code'];
+                        }
+                    }
+
+                    if ($blockedCodes !== []) {
+                        throw new DomainException(
+                            'Không thể lập hàng loạt vì các kho sau đang tạm khóa hoặc có biên bản chưa hoàn tất: '
+                            . implode(', ', $blockedCodes)
+                        );
+                    }
+
+                    $eligibleCounterQuery = $pdo->prepare(
+                        "SELECT u.id, u.username, u.fullname, u.warehouse_id, r.code AS role_code
+                         FROM users u
+                         INNER JOIN roles r ON r.id = u.role_id
+                         WHERE u.is_active = 1
+                           AND (
+                               (r.code = 'staff' AND u.warehouse_id IS NOT NULL)
+                               OR r.code = 'qc'
+                           )
+                         ORDER BY u.warehouse_id IS NULL ASC, u.warehouse_id ASC, u.id ASC"
+                    );
+                    $eligibleCounterQuery->execute();
+                    $allCounters = $eligibleCounterQuery->fetchAll();
+
+                    $staffCounters = array_values(array_filter(
+                        $allCounters,
+                        static fn(array $c): bool => $c['role_code'] === 'staff'
+                    ));
+                    $qcCounters = array_values(array_filter(
+                        $allCounters,
+                        static fn(array $c): bool => $c['role_code'] === 'qc'
+                    ));
+
+                    $fixedCounter = null;
+                    if (!$isAutoCounter) {
+                        foreach ($allCounters as $c) {
+                            if ((int) $c['id'] === (int) $counterUserId) {
+                                $fixedCounter = $c;
+                                break;
+                            }
+                        }
+
+                        if ($fixedCounter === null) {
+                            throw new DomainException(
+                                'Người kiểm kê chéo được chọn không hợp lệ hoặc đã bị khóa.'
+                            );
+                        }
+
+                        if ($fixedCounter['warehouse_id'] !== null) {
+                            $targetWhIds = array_map(
+                                static fn(array $w): int => (int) $w['id'],
+                                $targetWarehouses
+                            );
+                            if (in_array((int) $fixedCounter['warehouse_id'], $targetWhIds, true)) {
+                                throw new DomainException(
+                                    'Nhân viên thuộc kho nằm trong danh sách kiểm kê không thể tự kiểm kê kho của mình. Vui lòng chọn "Tự động phân công kiểm kê chéo" hoặc QA/QC.'
+                                );
+                            }
+                        }
+                    }
+
+                    $insertAudit = $pdo->prepare(
+                        "INSERT INTO inventory_audits
+                            (batch_id, audit_code, warehouse_id,
+                             title, audit_date, locked_at,
+                             created_by, counter_user_id, status)
+                         VALUES
+                            (:batch_id, :audit_code, :warehouse_id,
+                             :title, :audit_date, NOW(),
+                             :created_by, :counter_user_id, 'IN_PROGRESS')"
+                    );
+
+                    $snapshot = $pdo->prepare(
+                        'INSERT INTO inventory_audit_items
+                            (audit_id, product_id, lot_id,
+                             location_id, system_quantity)
+                         SELECT :audit_id, product_id, lot_id,
+                                location_id, quantity
+                         FROM inventory
+                         WHERE warehouse_id = :warehouse_id
+                           AND quantity > 0'
+                    );
+
+                    $lockWarehouse = $pdo->prepare(
+                        'UPDATE warehouses
+                         SET is_audit_locked = 1
+                         WHERE id = :id'
+                    );
+
+                    $createdCodes = [];
+                    $emptyCodes = [];
+
+                    foreach ($targetWarehouses as $idx => $w) {
+                        $wid = (int) $w['id'];
+                        $assignedCounter = $fixedCounter;
+
+                        if ($isAutoCounter) {
+                            $assignedCounter = null;
+                            $staffCount = count($staffCounters);
+                            if ($staffCount > 0) {
+                                for ($step = 1; $step <= $staffCount; $step++) {
+                                    $candidate = $staffCounters[($idx + $step) % $staffCount];
+                                    if ((int) $candidate['warehouse_id'] !== $wid) {
+                                        $assignedCounter = $candidate;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ($assignedCounter === null && $qcCounters !== []) {
+                                $assignedCounter = $qcCounters[0];
+                            }
+                            if ($assignedCounter === null) {
+                                throw new DomainException(
+                                    'Không tìm thấy nhân viên kiểm kê chéo phù hợp cho kho ' . $w['code'] . '.'
+                                );
+                            }
+                        }
+
+                        $auditCode = generateDocCode('KK');
+                        $suffix = ' (' . $w['code'] . ')';
+                        $maxBaseLen = max(1, 200 - mb_strlen($suffix, 'UTF-8'));
+                        $whTitle = mb_substr($title, 0, $maxBaseLen, 'UTF-8') . $suffix;
+
+                        $insertAudit->execute([
+                            'batch_id' => $batchId,
+                            'audit_code' => $auditCode,
+                            'warehouse_id' => $wid,
+                            'title' => $whTitle,
+                            'audit_date' => $auditDate,
+                            'created_by' => currentUser()['id'],
+                            'counter_user_id' => (int) $assignedCounter['id'],
+                        ]);
+
+                        $newAuditId = (int) $pdo->lastInsertId();
+
+                        $snapshot->execute([
+                            'audit_id' => $newAuditId,
+                            'warehouse_id' => $wid,
+                        ]);
+
+                        if ($snapshot->rowCount() === 0) {
+                            $emptyCodes[] = $w['code'];
+                        }
+
+                        $lockWarehouse->execute(['id' => $wid]);
+
+                        logStatusHistory(
+                            $pdo,
+                            'INVENTORY_AUDIT',
+                            $auditCode,
+                            null,
+                            'IN_PROGRESS',
+                            'Kho'
+                        );
+
+                        logAudit(
+                            $pdo,
+                            'CREATE',
+                            'INVENTORY_AUDIT',
+                            (string) $newAuditId,
+                            [
+                                'audit_code' => $auditCode,
+                                'warehouse_id' => $wid,
+                                'counter_user_id' => (int) $assignedCounter['id'],
+                                'periodic_bulk' => true,
+                            ]
+                        );
+
+                        $createdCodes[] = $w['code'] . '→' . $assignedCounter['username'];
+                    }
+
+                    $pdo->commit();
+
+                    $flashType = 'success';
+                    $flashText = 'Đã lập ' . count($createdCodes) . ' biên bản kiểm kê định kỳ kèm phân công kiểm kê chéo: '
+                        . implode(', ', $createdCodes) . '.';
+                    if ($emptyCodes !== []) {
+                        $flashText .= ' Các kho chưa có tồn kho (' . implode(', ', $emptyCodes) . ') đã được tạo biên bản trống để người kiểm kê chéo xác nhận.';
+                    }
+
+                } else {
+
+                if ($isAutoCounter) {
+                    throw new DomainException(
+                        'Khi lập biên bản cho 1 kho cụ thể, vui lòng chọn trực tiếp người kiểm kê chéo.'
+                    );
+                }
+
+                $counterQuery = $pdo->prepare(
+                    "SELECT u.id, u.username, u.fullname, u.warehouse_id, r.code AS role_code
+                     FROM users u
+                     INNER JOIN roles r ON r.id = u.role_id
+                     WHERE u.id = :id
+                       AND u.is_active = 1
+                       AND (
+                           (r.code = 'staff' AND u.warehouse_id IS NOT NULL)
+                           OR r.code = 'qc'
+                       )
+                     LIMIT 1"
+                );
+                $counterQuery->execute(['id' => $counterUserId]);
+                $assignedCounter = $counterQuery->fetch();
+
+                if ($assignedCounter === false) {
+                    throw new DomainException(
+                        'Người kiểm kê chéo được chọn không hợp lệ hoặc không hoạt động.'
+                    );
+                }
+
+                if (
+                    $assignedCounter['warehouse_id'] !== null
+                    && (int) $assignedCounter['warehouse_id'] === (int) $warehouseId
+                ) {
+                    throw new DomainException(
+                        'Không được phân công nhân viên thuộc chính kho đang kiểm kê. Vui lòng chọn nhân viên kho khác hoặc QA/QC để kiểm kê chéo.'
+                    );
                 }
 
                 $warehouseQuery = $pdo->prepare(
@@ -503,11 +859,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     "INSERT INTO inventory_audits
                         (batch_id, audit_code, warehouse_id,
                          title, audit_date, locked_at,
-                         created_by, status)
+                         created_by, counter_user_id, status)
                      VALUES
                         (:batch_id, :audit_code, :warehouse_id,
                          :title, :audit_date, NOW(),
-                         :created_by, 'IN_PROGRESS')"
+                         :created_by, :counter_user_id, 'IN_PROGRESS')"
                 );
 
                 $insertAudit->execute([
@@ -517,6 +873,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'title' => $title,
                     'audit_date' => $auditDate,
                     'created_by' => currentUser()['id'],
+                    'counter_user_id' => (int) $assignedCounter['id'],
                 ]);
 
                 $newAuditId = (int) $pdo->lastInsertId();
@@ -537,7 +894,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'warehouse_id' => $warehouseId
                 ]);
 
-                if ($snapshot->rowCount() === 0) {
+                if ($snapshot->rowCount() === 0 && !$isPeriodicBatch) {
                     throw new DomainException(
                         'Kho chưa có tồn kho để kiểm kê.'
                     );
@@ -565,19 +922,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     (string) $newAuditId,
                     [
                         'audit_code' => $auditCode,
-                        'warehouse_id' => $warehouseId
+                        'warehouse_id' => $warehouseId,
+                        'counter_user_id' => (int) $assignedCounter['id'],
                     ]
                 );
 
                 $pdo->commit();
 
                 $flashType = 'success';
-                $flashText = 'Đã tạo biên bản ' . $auditCode
-                    . '. Hệ thống đã ghi nhận tồn trên sổ làm mốc đối chiếu và tạm khóa giao dịch; Nhân viên kho sẽ nhập số đếm thực tế.';
+                $flashText = $snapshot->rowCount() === 0
+                    ? 'Đã tạo biên bản ' . $auditCode
+                        . ' (người kiểm kê chéo: ' . $assignedCounter['fullname'] . ' - ' . $assignedCounter['username'] . ')'
+                        . ' cho kho hiện chưa có tồn kho trong đợt định kỳ và tạm khóa giao dịch.'
+                    : 'Đã tạo biên bản ' . $auditCode
+                        . ' và phân công kiểm kê chéo cho ' . $assignedCounter['fullname'] . ' (' . $assignedCounter['username'] . '). Hệ thống đã tạm khóa giao dịch tại kho.';
+                }
 
             } elseif ($action === 'add_unidentified') {
 
-                if (!hasRole(ROLE_STAFF) || $auditId === false) {
+                if (!hasRole(ROLE_STAFF, ROLE_QC) || $auditId === false) {
                     throw new DomainException(
                         'Bạn không có quyền ghi nhận hàng chưa xác định.'
                     );
@@ -621,7 +984,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->beginTransaction();
 
                 $auditQuery = $pdo->prepare(
-                    'SELECT audit_code, warehouse_id, status
+                    'SELECT audit_code, warehouse_id, counter_user_id, status
                      FROM inventory_audits
                      WHERE id = :id FOR UPDATE'
                 );
@@ -635,8 +998,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
                 }
 
-                assertWarehouseAccess(
-                    (int) $audit['warehouse_id']
+                assertAuditCounterAccess(
+                    $audit,
+                    currentUser()
                 );
 
                 $locationQuery = $pdo->prepare(
@@ -728,16 +1092,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             } elseif ($action === 'save_counts') {
 
-                if (!hasRole(ROLE_STAFF)) {
+                if (!hasRole(ROLE_STAFF, ROLE_QC)) {
                     throw new DomainException(
-                        'Chỉ Nhân viên kho trong Ban kiểm kê mới được nhập số đếm.'
+                        'Chỉ nhân viên kiểm kê chéo hoặc QA/QC được phân công mới được nhập số đếm.'
                     );
                 }
 
                 if (
                     $auditId === false
-                    || !is_array($_POST['items'] ?? null)
-                    || $_POST['items'] === []
+                    || (isset($_POST['items']) && !is_array($_POST['items']))
                 ) {
 
                     throw new DomainException(
@@ -748,7 +1111,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->beginTransaction();
 
                 $auditQuery = $pdo->prepare(
-                    'SELECT audit_code, status
+                    'SELECT audit_code, warehouse_id, counter_user_id, status
                      FROM inventory_audits
                      WHERE id = :id FOR UPDATE'
                 );
@@ -762,127 +1125,154 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
                 }
 
-                assertWarehouseAccess(
-                    (int) $audit['warehouse_id']
+                assertAuditCounterAccess(
+                    $audit,
+                    currentUser()
                 );
 
-                $updateItem = $pdo->prepare(
-                    'UPDATE inventory_audit_items
-                     SET actual_quantity = :actual_quantity,
-                         item_condition = :item_condition,
-                         discrepancy_reason = :reason,
-                         recommended_action = :action
-                     WHERE id = :item_id
-                       AND audit_id = :audit_id'
+                $existingCountQuery = $pdo->prepare(
+                    'SELECT COUNT(*) FROM inventory_audit_items
+                     WHERE audit_id = :id FOR UPDATE'
                 );
+                $existingCountQuery->execute(['id' => $auditId]);
+                $existingItemCount = (int) $existingCountQuery->fetchColumn();
 
-                $ownedItemQuery = $pdo->prepare(
-                    'SELECT id FROM inventory_audit_items
-                     WHERE id = :item_id
-                       AND audit_id = :audit_id
-                     FOR UPDATE'
-                );
+                $submittedItems = $_POST['items'] ?? [];
 
-                $submittedItemIds = [];
+                if ($existingItemCount === 0) {
 
-                foreach ($_POST['items'] as $itemId => $values) {
+                    if ($submittedItems !== []) {
+                        throw new DomainException(
+                            'Biên bản kho trống không có dòng hàng để cập nhật.'
+                        );
+                    }
+
+                } else {
+
+                    if ($submittedItems === []) {
+                        throw new DomainException(
+                            'Danh sách kết quả kiểm kê không hợp lệ.'
+                        );
+                    }
+
+                    $updateItem = $pdo->prepare(
+                        'UPDATE inventory_audit_items
+                         SET actual_quantity = :actual_quantity,
+                             item_condition = :item_condition,
+                             discrepancy_reason = :reason,
+                             recommended_action = :action
+                         WHERE id = :item_id
+                           AND audit_id = :audit_id'
+                    );
+
+                    $ownedItemQuery = $pdo->prepare(
+                        'SELECT id FROM inventory_audit_items
+                         WHERE id = :item_id
+                           AND audit_id = :audit_id
+                         FOR UPDATE'
+                    );
+
+                    $submittedItemIds = [];
+
+                    foreach ($submittedItems as $itemId => $values) {
+
+                        if (
+                            !ctype_digit((string) $itemId)
+                            || !is_array($values)
+                        ) {
+
+                            throw new DomainException(
+                                'Dòng kiểm kê không hợp lệ.'
+                            );
+                        }
+
+                        if (isset($submittedItemIds[(int) $itemId])) {
+                            throw new DomainException(
+                                'Dòng kiểm kê bị trùng.'
+                            );
+                        }
+
+                        $submittedItemIds[(int) $itemId] = true;
+
+                        $actual = $values['actual_quantity'] ?? null;
+                        $condition = $values['item_condition'] ?? 'NORMAL';
+
+                        $reason = trim(
+                            is_string($values['discrepancy_reason'] ?? null)
+                            ? $values['discrepancy_reason'] : ''
+                        );
+
+                        $recommendedAction = trim(
+                            is_string($values['recommended_action'] ?? null)
+                            ? $values['recommended_action'] : ''
+                        );
+
+                        if (
+                            !is_string($actual)
+                            || !preg_match('/^\d+(?:\.\d{1,3})?$/D', $actual)
+                            || (float) $actual > 1000000000
+                            || !in_array(
+                                $condition,
+                                [
+                                    'NORMAL',
+                                    'DAMAGED',
+                                    'EXPIRED',
+                                    'UNIDENTIFIED'
+                                ],
+                                true
+                            )
+                            || mb_strlen($reason, 'UTF-8') > 255
+                            || mb_strlen($recommendedAction, 'UTF-8') > 2000
+                        ) {
+
+                            throw new DomainException(
+                                'Số lượng, tình trạng hoặc ghi chú kiểm kê không hợp lệ.'
+                            );
+                        }
+
+                        $ownedItemQuery->execute([
+                            'item_id' => (int) $itemId,
+                            'audit_id' => $auditId
+                        ]);
+
+                        if (!$ownedItemQuery->fetchColumn()) {
+                            throw new DomainException(
+                                'Có dòng kiểm kê không thuộc biên bản này.'
+                            );
+                        }
+
+                        $updateItem->execute([
+                            'actual_quantity' => round((float) $actual, 3),
+                            'item_condition' => $condition,
+                            'reason' => $reason !== '' ? $reason : null,
+                            'action' => $recommendedAction !== ''
+                                ? $recommendedAction : null,
+                            'item_id' => (int) $itemId,
+                            'audit_id' => $auditId,
+                        ]);
+                    }
+
+                    // Kiểm tra đã nhập đầy đủ số lượng kiểm đếm.
+                    $countQuery = $pdo->prepare(
+                        'SELECT COUNT(*) AS total_items,
+                                SUM(actual_quantity IS NULL) AS missing_items
+                         FROM inventory_audit_items
+                         WHERE audit_id = :id'
+                    );
+
+                    $countQuery->execute(['id' => $auditId]);
+                    $counts = $countQuery->fetch();
 
                     if (
-                        !ctype_digit((string) $itemId)
-                        || !is_array($values)
+                        (int) $counts['total_items'] === 0
+                        || count($submittedItemIds) !== (int) $counts['total_items']
+                        || (int) $counts['missing_items'] > 0
                     ) {
 
                         throw new DomainException(
-                            'Dòng kiểm kê không hợp lệ.'
+                            'Kết quả kiểm kê chưa đầy đủ, vui lòng kiểm tra lại.'
                         );
                     }
-
-                    if (isset($submittedItemIds[(int) $itemId])) {
-                        throw new DomainException(
-                            'Dòng kiểm kê bị trùng.'
-                        );
-                    }
-
-                    $submittedItemIds[(int) $itemId] = true;
-
-                    $actual = $values['actual_quantity'] ?? null;
-                    $condition = $values['item_condition'] ?? 'NORMAL';
-
-                    $reason = trim(
-                        is_string($values['discrepancy_reason'] ?? null)
-                        ? $values['discrepancy_reason'] : ''
-                    );
-
-                    $recommendedAction = trim(
-                        is_string($values['recommended_action'] ?? null)
-                        ? $values['recommended_action'] : ''
-                    );
-
-                    if (
-                        !is_string($actual)
-                        || !preg_match('/^\d+(?:\.\d{1,3})?$/D', $actual)
-                        || (float) $actual > 1000000000
-                        || !in_array(
-                            $condition,
-                            [
-                                'NORMAL',
-                                'DAMAGED',
-                                'EXPIRED',
-                                'UNIDENTIFIED'
-                            ],
-                            true
-                        )
-                        || mb_strlen($reason, 'UTF-8') > 255
-                        || mb_strlen($recommendedAction, 'UTF-8') > 2000
-                    ) {
-
-                        throw new DomainException(
-                            'Số lượng, tình trạng hoặc ghi chú kiểm kê không hợp lệ.'
-                        );
-                    }
-
-                    $ownedItemQuery->execute([
-                        'item_id' => (int) $itemId,
-                        'audit_id' => $auditId
-                    ]);
-
-                    if (!$ownedItemQuery->fetchColumn()) {
-                        throw new DomainException(
-                            'Có dòng kiểm kê không thuộc biên bản này.'
-                        );
-                    }
-
-                    $updateItem->execute([
-                        'actual_quantity' => round((float) $actual, 3),
-                        'item_condition' => $condition,
-                        'reason' => $reason !== '' ? $reason : null,
-                        'action' => $recommendedAction !== ''
-                            ? $recommendedAction : null,
-                        'item_id' => (int) $itemId,
-                        'audit_id' => $auditId,
-                    ]);
-                }
-
-                // Kiểm tra đã nhập đầy đủ số lượng kiểm đếm.
-                $countQuery = $pdo->prepare(
-                    'SELECT COUNT(*) AS total_items,
-                            SUM(actual_quantity IS NULL) AS missing_items
-                     FROM inventory_audit_items
-                     WHERE audit_id = :id'
-                );
-
-                $countQuery->execute(['id' => $auditId]);
-                $counts = $countQuery->fetch();
-
-                if (
-                    (int) $counts['total_items'] === 0
-                    || count($submittedItemIds) !== (int) $counts['total_items']
-                    || (int) $counts['missing_items'] > 0
-                ) {
-
-                    throw new DomainException(
-                        'Kết quả kiểm kê chưa đầy đủ, vui lòng kiểm tra lại.'
-                    );
                 }
 
                 // Lưu biên bản và tự động gửi Quản lý kho xác minh.
@@ -906,7 +1296,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'UPDATE',
                     'INVENTORY_AUDIT',
                     (string) $auditId,
-                    ['event' => 'COUNT_CAPTURED']
+                    ['event' => $existingItemCount === 0 ? 'EMPTY_CONFIRMED' : 'COUNT_CAPTURED']
                 );
 
                 logStatusHistory(
@@ -1068,7 +1458,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->beginTransaction();
 
             $auditQuery = $pdo->prepare(
-                'SELECT id, audit_code, title,
+                'SELECT id, batch_id, audit_code, title,
                         warehouse_id, created_by,
                         verified_by, status
                  FROM inventory_audits
@@ -1128,11 +1518,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $itemsQuery->execute(['audit_id' => $auditId]);
                 $items = $itemsQuery->fetchAll();
 
+                $auditChanges = [];
+
                 if ($items === []) {
-                    throw new DomainException(
-                        'Biên bản chưa có dòng hàng kiểm kê để phê duyệt.'
-                    );
-                }
+                    $isPeriodicEmptyAllowed = false;
+                    if ($audit['batch_id'] !== null) {
+                        $btQuery = $pdo->prepare(
+                            'SELECT audit_type FROM audit_batches WHERE id = :id'
+                        );
+                        $btQuery->execute(['id' => $audit['batch_id']]);
+                        $isPeriodicEmptyAllowed = $btQuery->fetchColumn() === 'PERIODIC';
+                    }
+
+                    if (!$isPeriodicEmptyAllowed) {
+                        throw new DomainException(
+                            'Biên bản chưa có dòng hàng kiểm kê để phê duyệt.'
+                        );
+                    }
+                } else {
 
                 $stockQuery = $pdo->prepare(
                     'SELECT id, quantity, reserved_quantity
@@ -1380,6 +1783,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             'created_by' => currentUser()['id'],
                         ]);
                     }
+                }
                 }
 
                 $approve = $pdo->prepare(
@@ -1681,7 +2085,13 @@ if ($pdo === null) {
 
     try {
 
+        $activeWarehouseCount = 0;
+
         if (hasRole(ROLE_DIRECTOR, ROLE_MANAGER)) {
+
+            $activeWarehouseCount = (int) $pdo->query(
+                "SELECT COUNT(*) FROM warehouses WHERE status = 'ACTIVE'"
+            )->fetchColumn();
 
             $auditBatchRows = $pdo->query(
                 "SELECT b.id,
@@ -1706,13 +2116,20 @@ if ($pdo === null) {
                                'IN_PROGRESS',
                                'WAITING_MANAGER',
                                'WAITING_DIRECTOR'
-                           )) AS open_audit_count
+                           )) AS open_audit_count,
+
+                        (SELECT COUNT(DISTINCT a.warehouse_id)
+                         FROM inventory_audits a
+                         WHERE a.batch_id = b.id
+                           AND a.status IN ('APPROVED', 'BALANCED')) AS approved_warehouse_count
 
                  FROM audit_batches b
                  JOIN users u ON u.id = b.created_by
                  ORDER BY b.start_date DESC, b.id DESC"
             )->fetchAll();
         }
+
+        $auditCounters = [];
 
         if (hasRole(ROLE_MANAGER)) {
 
@@ -1723,8 +2140,26 @@ if ($pdo === null) {
                  ORDER BY code"
             )->fetchAll();
 
+            $auditCounters = $pdo->query(
+                "SELECT u.id,
+                        u.username,
+                        u.fullname,
+                        u.warehouse_id,
+                        r.code AS role_code,
+                        w.code AS warehouse_code
+                 FROM users u
+                 INNER JOIN roles r ON r.id = u.role_id
+                 LEFT JOIN warehouses w ON w.id = u.warehouse_id
+                 WHERE u.is_active = 1
+                   AND (
+                       (r.code = 'staff' AND u.warehouse_id IS NOT NULL)
+                       OR r.code = 'qc'
+                   )
+                 ORDER BY r.code = 'qc' DESC, w.code ASC, u.username ASC"
+            )->fetchAll();
+
             $auditBatches = $pdo->query(
-                "SELECT id, batch_code, title
+                "SELECT id, batch_code, title, audit_type
                  FROM audit_batches
                  WHERE status = 'IN_PROGRESS'
                    AND start_date <= CURDATE()
@@ -1738,7 +2173,7 @@ if ($pdo === null) {
 
         $staffWarehouse = staffWarehouseId();
 
-        if (hasRole(ROLE_STAFF, ROLE_MANAGER)) {
+        if (hasRole(ROLE_STAFF, ROLE_QC, ROLE_MANAGER)) {
 
             $auditProducts = $pdo->query(
                 "SELECT id, sku, name, unit
@@ -1747,28 +2182,56 @@ if ($pdo === null) {
                  ORDER BY sku"
             )->fetchAll();
 
-            $locationQuery = $pdo->prepare(
-                'SELECT id, warehouse_id, location_code
-                 FROM warehouse_locations
-                 WHERE status = 1'
-                . ($staffWarehouse !== null
-                    ? ' AND warehouse_id = :staff_warehouse_id'
-                    : '') .
-                ' ORDER BY location_code'
-            );
+            if (hasRole(ROLE_MANAGER)) {
+                $auditLocations = $pdo->query(
+                    'SELECT id, warehouse_id, location_code
+                     FROM warehouse_locations
+                     WHERE status = 1
+                     ORDER BY location_code'
+                )->fetchAll();
+            } else {
+                $locationQuery = $pdo->prepare(
+                    "SELECT id, warehouse_id, location_code
+                     FROM warehouse_locations
+                     WHERE status = 1
+                       AND warehouse_id IN (
+                           SELECT DISTINCT warehouse_id
+                           FROM inventory_audits
+                           WHERE counter_user_id = :counter_user_id
+                             AND status = 'IN_PROGRESS'
+                       )
+                     ORDER BY location_code"
+                );
+                $locationQuery->execute([
+                    'counter_user_id' => currentUser()['id'],
+                ]);
+                $auditLocations = $locationQuery->fetchAll();
+            }
+        }
 
-            $locationQuery->execute(
-                $staffWarehouse !== null
-                ? ['staff_warehouse_id' => $staffWarehouse]
-                : []
-            );
+        $auditScopeWhere = '';
+        $auditScopeParams = [];
 
-            $auditLocations = $locationQuery->fetchAll();
+        if (hasRole(ROLE_STAFF)) {
+            $auditScopeWhere = ' WHERE (
+                a.counter_user_id = :counter_user_id
+                OR (a.counter_user_id IS NULL AND a.warehouse_id = :staff_warehouse_id)
+            )';
+            $auditScopeParams = [
+                'counter_user_id' => currentUser()['id'],
+                'staff_warehouse_id' => $staffWarehouse,
+            ];
+        } elseif (hasRole(ROLE_QC)) {
+            $auditScopeWhere = ' WHERE a.counter_user_id = :counter_user_id';
+            $auditScopeParams = [
+                'counter_user_id' => currentUser()['id'],
+            ];
         }
 
         $auditRowsQuery = $pdo->prepare(
             'SELECT a.id,
                     a.warehouse_id,
+                    a.counter_user_id,
                     a.audit_code,
                     a.title,
                     a.audit_date,
@@ -1782,6 +2245,9 @@ if ($pdo === null) {
                     w.code AS warehouse_code,
                     w.name AS warehouse_name,
                     creator.fullname AS creator_name,
+                    counter.fullname AS counter_name,
+                    counter.username AS counter_username,
+                    cw.code AS counter_warehouse_code,
                     verifier.fullname AS verifier_name,
                     approver.fullname AS approver_name,
                     rejector.fullname AS rejector_name,
@@ -1803,6 +2269,10 @@ if ($pdo === null) {
                 ON ab.id = a.batch_id
              INNER JOIN users creator
                 ON creator.id = a.created_by
+             LEFT JOIN users counter
+                ON counter.id = a.counter_user_id
+             LEFT JOIN warehouses cw
+                ON cw.id = counter.warehouse_id
              LEFT JOIN users verifier
                 ON verifier.id = a.verified_by
              LEFT JOIN users approver
@@ -1815,11 +2285,9 @@ if ($pdo === null) {
                 ON p.id = ai.product_id
              LEFT JOIN product_lots l
                 ON l.id = ai.lot_id
-                          LEFT JOIN warehouse_locations wl
+             LEFT JOIN warehouse_locations wl
                 ON wl.id = ai.location_id'
-            . ($staffWarehouse !== null
-                ? ' WHERE a.warehouse_id = :staff_warehouse_id'
-                : '') .
+            . $auditScopeWhere .
             ' ORDER BY CASE
                         WHEN a.status = \'WAITING_DIRECTOR\'
                         THEN 0 ELSE 1
@@ -1828,11 +2296,7 @@ if ($pdo === null) {
                       a.id DESC'
         );
 
-        $auditRowsQuery->execute(
-            $staffWarehouse !== null
-            ? ['staff_warehouse_id' => $staffWarehouse]
-            : []
-        );
+        $auditRowsQuery->execute($auditScopeParams);
 
         $auditRows = $auditRowsQuery->fetchAll();
 
@@ -1845,6 +2309,8 @@ if ($pdo === null) {
                 $audits[$id] = [
                     'id' => $id,
                     'warehouse_id' => (int) $row['warehouse_id'],
+                    'counter_user_id' => $row['counter_user_id'] !== null
+                        ? (int) $row['counter_user_id'] : null,
                     'audit_code' => $row['audit_code'],
                     'title' => $row['title'],
                     'batch_code' => $row['batch_code'],
@@ -1858,6 +2324,9 @@ if ($pdo === null) {
                     'warehouse_code' => $row['warehouse_code'],
                     'warehouse_name' => $row['warehouse_name'],
                     'creator_name' => $row['creator_name'],
+                    'counter_name' => $row['counter_name'],
+                    'counter_username' => $row['counter_username'],
+                    'counter_warehouse_code' => $row['counter_warehouse_code'],
                     'verifier_name' => $row['verifier_name'],
                     'approver_name' => $row['approver_name'],
                     'rejector_name' => $row['rejector_name'],
@@ -2125,7 +2594,14 @@ $batchStatusLabels = [
                                     </td>
 
                                     <td>
-                                        <?= htmlspecialchars($batch['title'], ENT_QUOTES, 'UTF-8') ?>
+                                        <div>
+                                            <?= htmlspecialchars($batch['title'], ENT_QUOTES, 'UTF-8') ?>
+                                        </div>
+                                        <span class="badge <?= $batch['audit_type'] === 'PERIODIC'
+                                            ? 'bg-primary-subtle text-primary border border-primary-subtle'
+                                            : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle' ?>">
+                                            <?= $batch['audit_type'] === 'PERIODIC' ? 'Định kỳ (toàn bộ kho)' : 'Đột xuất (chỉ định kho)' ?>
+                                        </span>
                                     </td>
 
                                     <td>
@@ -2135,10 +2611,17 @@ $batchStatusLabels = [
                                     </td>
 
                                     <td>
-                                        <?= (int) $batch['audit_count'] ?>
-                                        tổng /
-                                        <?= (int) $batch['open_audit_count'] ?>
-                                        đang xử lý
+                                        <div>
+                                            <?= (int) $batch['audit_count'] ?>
+                                            tổng /
+                                            <?= (int) $batch['open_audit_count'] ?>
+                                            đang xử lý
+                                        </div>
+                                        <?php if ($batch['audit_type'] === 'PERIODIC' && $activeWarehouseCount > 0): ?>
+                                            <small class="text-muted">
+                                                <?= (int) $batch['approved_warehouse_count'] ?>/<?= $activeWarehouseCount ?> kho đã duyệt
+                                            </small>
+                                        <?php endif; ?>
                                     </td>
 
                                     <td>
@@ -2160,6 +2643,15 @@ $batchStatusLabels = [
 
                                         <td class="text-nowrap">
 
+                                            <?php
+                                            $canCompleteBatch = $batch['status'] === 'IN_PROGRESS'
+                                                && (int) $batch['audit_count'] > 0
+                                                && (int) $batch['open_audit_count'] === 0
+                                                && (
+                                                    $batch['audit_type'] !== 'PERIODIC'
+                                                    || (int) $batch['approved_warehouse_count'] >= $activeWarehouseCount
+                                                );
+                                            ?>
                                             <?php if ($batch['status'] === 'PLANNED'): ?>
 
                                                 <span class="small text-muted">
@@ -2170,11 +2662,7 @@ $batchStatusLabels = [
 
                                                 </span>
 
-                                            <?php elseif (
-                                                $batch['status'] === 'IN_PROGRESS'
-                                                && (int) $batch['audit_count'] > 0
-                                                && (int) $batch['open_audit_count'] === 0
-                                            ): ?>
+                                            <?php elseif ($canCompleteBatch): ?>
 
                                                 <form method="post" class="d-inline"
                                                     onsubmit="return confirm('Kết thúc đợt sau khi mọi biên bản đã được xử lý?')">
@@ -2192,6 +2680,17 @@ $batchStatusLabels = [
                                                     </button>
 
                                                 </form>
+
+                                            <?php elseif (
+                                                $batch['status'] === 'IN_PROGRESS'
+                                                && $batch['audit_type'] === 'PERIODIC'
+                                                && (int) $batch['open_audit_count'] === 0
+                                                && (int) $batch['approved_warehouse_count'] < $activeWarehouseCount
+                                            ): ?>
+
+                                                <span class="small text-warning-emphasis">
+                                                    Cần duyệt đủ <?= $activeWarehouseCount ?> kho
+                                                </span>
 
                                             <?php else: ?>
 
@@ -2252,22 +2751,62 @@ $batchStatusLabels = [
 
                 <?php else: ?>
 
-                    <form method="post" class="row g-3 align-items-end">
+                    <form method="post" class="row g-3 align-items-end" id="createAuditForm">
 
                         <?= csrfField() ?>
 
                         <input type="hidden" name="action" value="create_audit">
 
-                        <div class="col-lg-4">
+                        <div class="col-lg-3">
 
                             <label class="form-label">
-                                Kho
+                                Đợt đang thực hiện (nếu có)
                             </label>
 
-                            <select class="form-select" name="warehouse_id" required>
+                            <select class="form-select" name="batch_id" id="auditBatchSelect">
+
+                                <option value="" data-audit-type="">
+                                    Không gắn đợt (chỉ định kho)
+                                </option>
+
+                                <?php foreach ($auditBatches as $batch): ?>
+
+                                    <option value="<?= (int) $batch['id'] ?>"
+                                        data-audit-type="<?= htmlspecialchars($batch['audit_type'], ENT_QUOTES, 'UTF-8') ?>">
+
+                                        <?= htmlspecialchars(
+                                            $batch['batch_code']
+                                            . ' ('
+                                            . ($batch['audit_type'] === 'PERIODIC' ? 'Định kỳ' : 'Đột xuất')
+                                            . ') · '
+                                            . $batch['title'],
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+
+                                    </option>
+
+                                <?php endforeach; ?>
+
+                            </select>
+
+                        </div>
+
+
+                        <div class="col-lg-3">
+
+                            <label class="form-label">
+                                Kho cần kiểm kê
+                            </label>
+
+                            <select class="form-select" name="warehouse_id" id="auditWarehouseSelect" required>
 
                                 <option value="">
                                     -- Chọn kho --
+                                </option>
+
+                                <option value="ALL" data-periodic-only="1" hidden disabled>
+                                    Tất cả kho hoạt động (<?= count($auditWarehouses) ?> kho — Kiểm kê định kỳ)
                                 </option>
 
                                 <?php foreach ($auditWarehouses as $warehouse): ?>
@@ -2294,6 +2833,51 @@ $batchStatusLabels = [
                         <div class="col-lg-3">
 
                             <label class="form-label">
+                                Người kiểm kê chéo
+                            </label>
+
+                            <select class="form-select" name="counter_user_id" id="auditCounterSelect" required>
+
+                                <option value="">
+                                    -- Chọn người đếm chéo --
+                                </option>
+
+                                <option value="AUTO" data-auto-option="1" hidden disabled>
+                                    Tự động phân công chéo kho (xoay vòng)
+                                </option>
+
+                                <?php foreach ($auditCounters as $counter): ?>
+
+                                    <?php
+                                    $counterScope = $counter['role_code'] === 'qc'
+                                        ? 'QA/QC Độc lập'
+                                        : 'Kho ' . ($counter['warehouse_code'] ?? '');
+                                    ?>
+
+                                    <option value="<?= (int) $counter['id'] ?>"
+                                        data-warehouse-id="<?= (int) ($counter['warehouse_id'] ?? 0) ?>">
+
+                                        <?= htmlspecialchars(
+                                            $counter['username']
+                                            . ' · '
+                                            . $counter['fullname']
+                                            . ' (' . $counterScope . ')',
+                                            ENT_QUOTES,
+                                            'UTF-8'
+                                        ) ?>
+
+                                    </option>
+
+                                <?php endforeach; ?>
+
+                            </select>
+
+                        </div>
+
+
+                        <div class="col-lg-2">
+
+                            <label class="form-label">
                                 Tiêu đề
                             </label>
 
@@ -2315,39 +2899,7 @@ $batchStatusLabels = [
                         </div>
 
 
-                        <div class="col-lg-2">
-
-                            <label class="form-label">
-                                Đợt đang thực hiện (nếu có)
-                            </label>
-
-                            <select class="form-select" name="batch_id">
-
-                                <option value="">
-                                    Không gắn đợt
-                                </option>
-
-                                <?php foreach ($auditBatches as $batch): ?>
-
-                                    <option value="<?= (int) $batch['id'] ?>">
-
-                                        <?= htmlspecialchars(
-                                            $batch['batch_code']
-                                            . ' · '
-                                            . $batch['title'],
-                                            ENT_QUOTES,
-                                            'UTF-8'
-                                        ) ?>
-
-                                    </option>
-
-                                <?php endforeach; ?>
-
-                            </select>
-
-                        </div>
-
-                        <div class="col-lg-1 d-grid">
+                        <div class="col-lg-12 col-xl-2 d-grid">
 
                             <button class="btn btn-primary" type="submit">
                                 Tạo
@@ -2357,11 +2909,77 @@ $batchStatusLabels = [
 
                     </form>
 
-                    <div class="form-text mt-2">
-                        Lập biên bản chỉ ghi nhận tồn trên sổ làm mốc đối chiếu, chưa phải số đếm thực tế. Hệ thống tạm khóa
-                        giao dịch tại kho; Nhân viên kho nhập số đếm sau đó. Chỉ chọn đợt đang thực hiện và ngày kiểm kê hôm
-                        nay.
+                    <div class="form-text mt-2" id="auditModeHint">
+                        Kiểm kê chéo: nhân viên thuộc chính kho đang kiểm kê không được tự đếm kho mình; hãy chỉ định nhân viên kho khác hoặc QA/QC.
                     </div>
+
+                    <script>
+                        (function () {
+                            const batchSelect = document.getElementById('auditBatchSelect');
+                            const warehouseSelect = document.getElementById('auditWarehouseSelect');
+                            const counterSelect = document.getElementById('auditCounterSelect');
+                            const allOption = warehouseSelect.querySelector('option[value="ALL"]');
+                            const autoCounterOption = counterSelect.querySelector('option[value="AUTO"]');
+                            const hint = document.getElementById('auditModeHint');
+
+                            function syncCounterOptions() {
+                                const selectedWh = warehouseSelect.value;
+                                const isAll = selectedWh === 'ALL';
+
+                                autoCounterOption.hidden = !isAll;
+                                autoCounterOption.disabled = !isAll;
+
+                                Array.from(counterSelect.options).forEach((opt) => {
+                                    if (!opt.value || opt.value === 'AUTO') {
+                                        return;
+                                    }
+                                    const counterWh = opt.dataset.warehouseId || '0';
+                                    // Khi lập 1 kho: ẩn nhân viên thuộc chính kho đó (bắt buộc kiểm kê chéo).
+                                    // Khi lập tất cả kho: chỉ cho phép AUTO hoặc QA/QC độc lập (counterWh === '0').
+                                    const blocked = isAll
+                                        ? counterWh !== '0'
+                                        : (selectedWh !== '' && counterWh === selectedWh);
+                                    opt.hidden = blocked;
+                                    opt.disabled = blocked;
+                                });
+
+                                if (isAll) {
+                                    if (!counterSelect.value || counterSelect.selectedOptions[0]?.disabled) {
+                                        counterSelect.value = 'AUTO';
+                                    }
+                                } else {
+                                    if (counterSelect.value === 'AUTO' || counterSelect.selectedOptions[0]?.disabled) {
+                                        counterSelect.value = '';
+                                    }
+                                }
+                            }
+
+                            function syncAuditWarehouseMode() {
+                                const selected = batchSelect.options[batchSelect.selectedIndex];
+                                const auditType = selected ? (selected.dataset.auditType || '') : '';
+                                const isPeriodic = auditType === 'PERIODIC';
+
+                                allOption.hidden = !isPeriodic;
+                                allOption.disabled = !isPeriodic;
+
+                                if (isPeriodic) {
+                                    warehouseSelect.value = 'ALL';
+                                    hint.innerHTML = 'Đợt <strong>Định kỳ</strong>: giữ <em>Tất cả kho hoạt động</em> + <em>Tự động phân công chéo kho</em> để lập đồng loạt 11 biên bản (mỗi kho do nhân viên kho khác hoặc QA/QC đếm), hoặc chọn 1 kho cụ thể để lập bù.';
+                                } else {
+                                    if (warehouseSelect.value === 'ALL') {
+                                        warehouseSelect.value = '';
+                                    }
+                                    hint.innerHTML = 'Đợt <strong>Đột xuất / Không gắn đợt</strong>: chỉ định 1 kho cần kiểm và chọn <strong>Người kiểm kê chéo</strong> (hệ thống tự loại nhân viên thuộc chính kho đó để đảm bảo khách quan).';
+                                }
+
+                                syncCounterOptions();
+                            }
+
+                            batchSelect.addEventListener('change', syncAuditWarehouseMode);
+                            warehouseSelect.addEventListener('change', syncCounterOptions);
+                            syncAuditWarehouseMode();
+                        })();
+                    </script>
 
                 <?php endif; ?>
 
@@ -2467,8 +3085,14 @@ $batchStatusLabels = [
         $canDecide = hasRole(ROLE_DIRECTOR)
             && $audit['status'] === 'WAITING_DIRECTOR';
 
-        $canCount = hasRole(ROLE_STAFF)
-            && $audit['status'] === 'IN_PROGRESS';
+        $currentUser = currentUser();
+
+        $canCount = hasRole(ROLE_STAFF, ROLE_QC)
+            && $audit['status'] === 'IN_PROGRESS'
+            && $audit['counter_user_id'] !== null
+            && (int) $audit['counter_user_id'] === (int) ($currentUser['id'] ?? 0)
+            && (($currentUser['warehouse_id'] ?? null) === null
+                || (int) $currentUser['warehouse_id'] !== (int) $audit['warehouse_id']);
 
         $canVerify = hasRole(ROLE_MANAGER)
             && $audit['status'] === 'WAITING_MANAGER';
@@ -2579,6 +3203,32 @@ $batchStatusLabels = [
 
                             </strong>
 
+                            · Người kiểm kê chéo:
+
+                            <strong>
+
+                                <?php if ($audit['counter_name'] !== null): ?>
+
+                                    <?= htmlspecialchars(
+                                        $audit['counter_name']
+                                        . ' ('
+                                        . $audit['counter_username']
+                                        . ($audit['counter_warehouse_code'] !== null
+                                            ? ' · ' . $audit['counter_warehouse_code']
+                                            : ' · QA/QC')
+                                        . ')',
+                                        ENT_QUOTES,
+                                        'UTF-8'
+                                    ) ?>
+
+                                <?php else: ?>
+
+                                    Chưa phân công chéo
+
+                                <?php endif; ?>
+
+                            </strong>
+
                             · Quản lý xác minh:
 
                             <strong>
@@ -2676,9 +3326,13 @@ $batchStatusLabels = [
 
                                     <tr>
 
-                                        <td colspan="<?= $canCount ? 6 : 8 ?>" class="text-center text-muted">
+                                        <td colspan="<?= $canCount ? 6 : 8 ?>" class="text-center text-muted py-3">
 
-                                            Biên bản chưa có dòng hàng.
+                                            <?php if ($canCount): ?>
+                                                Kho hiện chưa có tồn kho trên sổ sách. Nếu xác nhận kho trống, bấm <strong>Xác nhận kho trống &amp; gửi xác minh</strong>; nếu phát hiện hàng thực tế chưa xác định lô, hãy dùng biểu mẫu <strong>Ghi riêng</strong> bên dưới.
+                                            <?php else: ?>
+                                                Biên bản kho trống (0 dòng tồn kho trên sổ sách).
+                                            <?php endif; ?>
 
                                         </td>
 
@@ -2903,7 +3557,7 @@ $batchStatusLabels = [
 
                             <button class="btn btn-primary" type="submit" name="action" value="save_counts">
 
-                                Lưu biên bản
+                                <?= $audit['items'] === [] ? 'Xác nhận kho trống &amp; gửi xác minh' : 'Lưu biên bản' ?>
 
                             </button>
 

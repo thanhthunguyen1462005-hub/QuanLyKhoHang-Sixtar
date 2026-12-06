@@ -941,6 +941,7 @@ CREATE TABLE `inventory_audits` (
     `audit_date` DATE NOT NULL,
     `locked_at` DATETIME NULL,
     `created_by` INT NOT NULL,
+    `counter_user_id` INT NULL,
     `verified_by` INT NULL,
     `approved_by_director` INT NULL,
     `status` ENUM('IN_PROGRESS', 'WAITING_MANAGER', 'WAITING_DIRECTOR', 'APPROVED', 'BALANCED', 'REJECTED') DEFAULT 'IN_PROGRESS',
@@ -953,6 +954,7 @@ CREATE TABLE `inventory_audits` (
     FOREIGN KEY (`batch_id`) REFERENCES `audit_batches`(`id`) ON DELETE SET NULL,
     FOREIGN KEY (`warehouse_id`) REFERENCES `warehouses`(`id`),
     FOREIGN KEY (`created_by`) REFERENCES `users`(`id`),
+    FOREIGN KEY (`counter_user_id`) REFERENCES `users`(`id`),
     FOREIGN KEY (`verified_by`) REFERENCES `users`(`id`),
     FOREIGN KEY (`approved_by_director`) REFERENCES `users`(`id`),
     FOREIGN KEY (`rejected_by_director`) REFERENCES `users`(`id`)
