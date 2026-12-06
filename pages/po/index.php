@@ -1344,14 +1344,14 @@ include __DIR__ . '/../../includes/navbar.php';
                                 <div><?= wmsEsc($row['name']) ?></div>
                             </td>
                             <td>
-                                <?= number_format((float) $row['required_quantity'], 3, ',', '.') ?>
+                                <?= number_format((float) $row['required_quantity'], 0, ',', '.') ?>
                                 <?= wmsEsc($row['unit']) ?>
                             </td>
                             <td>
-                                <?= number_format((float) $row['available_quantity'], 3, ',', '.') ?>
+                                <?= number_format((float) $row['available_quantity'], 0, ',', '.') ?>
                             </td>
                             <td class="text-danger fw-bold">
-                                <?= number_format((float) $row['shortage_quantity'], 3, ',', '.') ?>
+                                <?= number_format((float) $row['shortage_quantity'], 0, ',', '.') ?>
                                 <?= wmsEsc($row['unit']) ?>
                             </td>
                             <td><?= wmsEsc($row['start_date']) ?></td>
@@ -1631,7 +1631,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                                         <input class="form-control form-control-sm" type="number"
                                                             name="shipment_lots[<?= (int) $poItem['id'] ?>][delivered_qty]"
-                                                            min="0.001" max="1000000000" step="0.001" value="<?= wmsEsc(
+                                                            min="1" max="1000000000" step="1" value="<?= wmsEsc(
                                                                 number_format(
                                                                     (float) $poItem['ordered_qty']
                                                                     - (float) $poItem['received_qty'],
@@ -1989,7 +1989,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                 </label>
 
-                                <input class="form-control" type="number" min="0.001" step="0.001" name="quantity[]">
+                                <input class="form-control" type="number" min="1" step="1" name="quantity[]">
 
                             </div>
 

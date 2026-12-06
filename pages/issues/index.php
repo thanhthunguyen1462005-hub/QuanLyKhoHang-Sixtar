@@ -15,6 +15,232 @@ require_once __DIR__ . '/../../includes/material_allocation_helpers.php';
 
 requirePageAccess($isRaw ? 'issues_raw' : 'issues_finished');
 
+function rawManualIssueChoices(
+    PDO $pdo,
+    int $requestId,
+    string $requestCode,
+    int $warehouseId
+): array {
+
+    // Moi yeu cau chi co mot phieu dang cho ban giao.
+
+    $pending = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM stock_issues
+        WHERE reference_doc = ?
+          AND issue_type = 'TO_WORKSHOP'
+          AND defective_return_id IS NULL
+          AND status IN ('DRAFT','WAITING_APPROVAL','APPROVED')
+    ");
+
+    $pending->execute([$requestCode]);
+
+    if ((int)$pending->fetchColumn() > 0) {
+        return [];
+    }
+
+    $remaining = materialRequestRemaining(
+        $pdo,
+        $requestId,
+        $requestCode
+    );
+
+    if (!$remaining) {
+        return [];
+    }
+
+    $warehouseAvailable = materialWarehouseAvailability(
+        $pdo,
+        $warehouseId,
+        $requestId
+    );
+
+    $q = $pdo->prepare("
+        SELECT
+            p.id AS product_id,
+            p.sku,
+            p.name,
+            p.unit,
+            i.id AS inventory_id,
+            i.lot_id,
+            i.location_id,
+            l.lot_number,
+            l.expiry_date,
+            wl.location_code,
+            i.quantity AS stock_quantity,
+
+            " . wmsFifoDateSql() . " AS fifo_date,
+
+            FLOOR(GREATEST(
+                0,
+                i.quantity - i.reserved_quantity
+                - COALESCE((
+                    SELECT SUM(pii.requested_quantity)
+                    FROM stock_issues psi
+                    JOIN stock_issue_items pii
+                        ON pii.stock_issue_id = psi.id
+                    WHERE psi.warehouse_id = i.warehouse_id
+                      AND psi.issue_type = 'TO_WORKSHOP'
+                      AND psi.defective_return_id IS NULL
+                      AND psi.status IN ('WAITING_APPROVAL','APPROVED')
+                      AND pii.product_id = i.product_id
+                      AND pii.lot_id = i.lot_id
+                      AND pii.location_id = i.location_id
+                ), 0)
+            )) AS available
+
+        FROM inventory i
+
+        JOIN products p
+            ON p.id = i.product_id
+
+        JOIN material_request_items mri
+            ON mri.material_id = i.product_id
+           AND mri.request_id = ?
+
+        JOIN product_lots l
+            ON l.id = i.lot_id
+           AND l.product_id = i.product_id
+
+        JOIN warehouse_locations wl
+            ON wl.id = i.location_id
+           AND wl.warehouse_id = i.warehouse_id
+
+        JOIN warehouses w
+            ON w.id = i.warehouse_id
+
+        WHERE i.warehouse_id = ?
+          AND w.type = 'RAW_MATERIAL'
+          AND w.status = 'ACTIVE'
+          AND w.is_audit_locked = 0
+          AND wl.status = 1
+          AND p.type = 'RAW_MATERIAL'
+          AND p.status = 'ACTIVE'
+          AND l.qc_status = 'PASSED'
+          AND l.expiry_date >= CURDATE()
+          AND i.quantity > i.reserved_quantity
+
+        HAVING available > 0
+
+        ORDER BY
+            p.sku,
+            l.expiry_date,
+            (fifo_date IS NULL),
+            fifo_date,
+            i.id
+    ");
+
+    $q->execute([
+        $requestId,
+        $warehouseId
+    ]);
+
+    $result = [];
+
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+
+        $pid = (int)$row['product_id'];
+
+        $needed = floor($remaining[$pid] ?? 0);
+
+        $limit = floor(min(
+            $needed,
+            $warehouseAvailable[$pid] ?? 0
+        ));
+
+        $available = floor(min(
+            $limit,
+            (float)$row['available']
+        ));
+
+        if ($needed <= 0 || $available <= 0) {
+            continue;
+        }
+
+        $row['remaining'] = $needed;
+        $row['request_limit'] = $limit;
+        $row['available'] = $available;
+
+        $result[] = $row;
+    }
+
+    return $result;
+}
+
+function finishedIssueChoices(PDO $pdo, int $orderId, int $warehouseId): array
+{
+    $q = $pdo->prepare("
+        SELECT
+            soi.id AS item_id,
+            soi.product_id,
+            p.sku,
+            p.name,
+            p.unit,
+            FLOOR(soi.ordered_qty - soi.shipped_qty) AS remaining,
+            i.id AS inventory_id,
+            i.lot_id,
+            i.location_id,
+            l.lot_number,
+            l.expiry_date,
+            wl.location_code,
+            i.quantity AS stock_quantity,
+            " . wmsFifoDateSql() . " AS fifo_date,
+            FLOOR(GREATEST(0, LEAST(
+                soi.ordered_qty - soi.shipped_qty,
+                i.quantity - i.reserved_quantity
+                + COALESCE(r.reserved_quantity - r.issued_quantity, 0)
+            ))) AS available
+        FROM sales_order_items soi
+        JOIN products p ON p.id = soi.product_id
+        JOIN inventory i
+            ON i.product_id = soi.product_id
+            AND i.warehouse_id = ?
+        JOIN product_lots l
+            ON l.id = i.lot_id
+            AND l.product_id = i.product_id
+        JOIN warehouse_locations wl
+            ON wl.id = i.location_id
+            AND wl.warehouse_id = i.warehouse_id
+        JOIN warehouses w ON w.id = i.warehouse_id
+        LEFT JOIN sales_order_inventory_reservations r
+            ON r.inventory_id = i.id
+            AND r.sales_order_item_id = soi.id
+        WHERE soi.sales_order_id = ?
+          AND soi.ordered_qty > soi.shipped_qty
+          AND p.type = 'FINISHED_GOODS'
+          AND p.status = 'ACTIVE'
+          AND l.qc_status = 'PASSED'
+          AND l.expiry_date >= CURDATE()
+          AND wl.status = 1
+          AND w.status = 'ACTIVE'
+          AND w.type = 'FINISHED_GOODS'
+          AND w.is_audit_locked = 0
+        HAVING available > 0
+        ORDER BY p.sku, l.expiry_date,
+            (fifo_date IS NULL), fifo_date, i.id
+    ");
+
+    $q->execute([$warehouseId, $orderId]);
+
+    return $q->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function finishedIssuePending(PDO $pdo, string $reference): bool
+{
+    $q = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM stock_issues
+        WHERE reference_doc = ?
+          AND issue_type = 'TO_CUSTOMER'
+          AND defective_return_id IS NULL
+          AND status IN ('DRAFT','WAITING_APPROVAL','APPROVED')
+    ");
+
+    $q->execute([$reference]);
+
+    return (int)$q->fetchColumn() > 0;
+}
+
 $pdo = Database::getConnection();
 $canApprove = hasRole(ROLE_MANAGER);
 $flashType = null;
@@ -46,7 +272,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if (
                 !$isRaw
-                && !hasRole(ROLE_STAFF, ROLE_MANAGER, ROLE_SALES)
+                && !hasRole(ROLE_STAFF)
             ) {
                 throw new DomainException(
                     'Chỉ Nhân viên kho, Quản lý kho hoặc Bán hàng mới được lập phiếu xuất thành phẩm.'
@@ -55,10 +281,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if (
                 $isRaw
-                && !hasRole(ROLE_STAFF, ROLE_MANAGER)
+                && !hasRole(ROLE_STAFF)
             ) {
                 throw new DomainException(
-                    'Chỉ Nhân viên kho hoặc Quản lý kho mới được lập phiếu xuất nguyên liệu.'
+                    'Chỉ nhân viên kho được lập phiếu xuất nguyên liệu theo yêu cầu đã duyệt.'
                 );
             }
 
@@ -84,6 +310,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         id,
                         request_code,
                         approved_warehouse_id,
+                        approved_by,
                         status
                      FROM material_requests
                      WHERE request_code = :code
@@ -119,7 +346,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     "SELECT
                         id,
                         order_code AS request_code,
-                        approved_warehouse_id AS warehouse_id,
+                        approved_warehouse_id AS warehouse_id, approved_by,
                         status
                      FROM sales_orders
                      WHERE order_code = :code
@@ -197,114 +424,425 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($isRaw) {
 
                 // Lấy phần nguyên liệu chưa lập phiếu xuất.
-                $requirements = materialRequestRemaining(
+                                $lockStock = $pdo->prepare("
+                    SELECT id
+                    FROM inventory
+                    WHERE warehouse_id = ?
+                    ORDER BY id
+                    FOR UPDATE
+                ");
+
+                $lockStock->execute([$warehouseId]);
+                $lockStock->fetchAll();
+
+                $choices = rawManualIssueChoices(
                     $pdo,
-                    (int) $parent['id'],
-                    $parent['request_code']
+                    (int)$parent['id'],
+                    $parent['request_code'],
+                    $warehouseId
                 );
 
-                // Kiểm tra toàn bộ nguyên liệu tại đúng kho được duyệt.
-                materialAssertWarehouseStock(
-                    $pdo,
-                    $warehouseId,
-                    (int) $parent['id'],
-                    $requirements
+                if (!$choices) {
+                    throw new DomainException(
+                        'Không còn lô nguyên liệu khả dụng hoặc yêu cầu đang có phiếu chờ bàn giao.'
+                    );
+                }
+
+                $selection = $_POST['finished_qty'] ?? null;
+
+                if (!is_array($selection)) {
+                    throw new DomainException(
+                        'Vui lòng chọn lô và vị trí xuất.'
+                    );
+                }
+
+                $choiceMap = [];
+
+                foreach ($choices as $row) {
+                    $choiceMap[(int)$row['inventory_id']] = $row;
+                }
+
+                $selectedQuantities = [];
+                $rawSelections = [];
+                $requirements = [];
+
+                foreach ($selection as $inventoryId => $input) {
+
+                    if (!is_scalar($input)) {
+                        throw new DomainException(
+                            'Số lượng không hợp lệ.'
+                        );
+                    }
+
+                    $input = trim((string)$input);
+
+                    if ($input === '' || $input === '0') {
+                        continue;
+                    }
+
+                    if (!preg_match('/^[1-9]\d*$/D', $input)) {
+                        throw new DomainException(
+                            'Số lượng xuất phải là số nguyên dương.'
+                        );
+                    }
+
+                    if ((string)(int)$inventoryId !== (string)$inventoryId) {
+                        throw new DomainException(
+                            'Vị trí xuất không hợp lệ.'
+                        );
+                    }
+
+                    $id = (int)$inventoryId;
+                    $quantity = (float)$input;
+
+                    $row = $choiceMap[$id] ?? null;
+
+                    if (
+                        !$row
+                        || $quantity > $row['available']
+                        || $quantity > 1000000000
+                    ) {
+                        throw new DomainException(
+                            'Số lượng vượt tồn khả dụng hoặc vị trí không hợp lệ.'
+                        );
+                    }
+
+                    $pid = (int)$row['product_id'];
+
+                    $requirements[$pid] =
+                        ($requirements[$pid] ?? 0) + $quantity;
+
+                    if (
+                        $requirements[$pid] > $row['remaining']
+                        || $requirements[$pid] > $row['request_limit']
+                    ) {
+                        throw new DomainException(
+                            'Tổng lượng xuất vượt nhu cầu hoặc tồn khả dụng được cấp cho yêu cầu.'
+                        );
+                    }
+
+                    $row['selected_qty'] = $quantity;
+
+                    $rawSelections[$pid][] = $row;
+
+                    $selectedQuantities[$id] = $quantity;
+                }
+
+                if (!$requirements) {
+                    throw new DomainException(
+                        'Chưa chọn vị trí và nhập số lượng xuất.'
+                    );
+                }
+
+                // Kiem tra FEFO/FIFO tren may chu.
+
+                $earlierRemaining = [];
+                $priorityViolation = false;
+
+                foreach ($choices as $row) {
+
+                    $pid = (int)$row['product_id'];
+
+                    $selected =
+                        $selectedQuantities[(int)$row['inventory_id']]
+                        ?? 0;
+
+                    if (
+                        $selected > 0
+                        && ($earlierRemaining[$pid] ?? 0) > 0
+                    ) {
+                        $priorityViolation = true;
+                    }
+
+                    $earlierRemaining[$pid] =
+                        ($earlierRemaining[$pid] ?? 0)
+                        + max(
+                            0,
+                            (float)$row['available'] - $selected
+                        );
+                }
+
+                $fifoReason = trim(
+                    is_string($_POST['fifo_reason'] ?? null)
+                    ? $_POST['fifo_reason']
+                    : ''
                 );
+
+                if (mb_strlen($fifoReason, 'UTF-8') > 200) {
+                    throw new DomainException(
+                        'Lý do ngoại lệ tối đa 200 ký tự.'
+                    );
+                }
+
+                if ($priorityViolation && $fifoReason === '') {
+                    throw new DomainException(
+                        'Vị trí ưu tiên cao hơn vẫn còn hàng. '
+                        . 'Hãy nhập lý do chọn khác FEFO/FIFO.'
+                    );
+                }
+
+                if (!$priorityViolation) {
+                    $fifoReason = '';
+                }
 
             } else {
 
                 // Giữ nguyên nghiệp vụ xuất thành phẩm.
-                $salesItemLockQuery = $pdo->prepare(
-                    'SELECT id
-                     FROM sales_order_items
-                     WHERE sales_order_id = :order_id
-                     ORDER BY id
-                     FOR UPDATE'
-                );
-
-                $salesItemLockQuery->execute([
-                    'order_id' => $parent['id']
-                ]);
-
-                $salesItemIds = $salesItemLockQuery->fetchAll(
-                    PDO::FETCH_COLUMN
-                );
-
-                foreach ($salesItemIds as $salesItemId) {
-
-                    reserveAvailableForSalesOrderItem(
-                        $pdo,
-                        (int) $salesItemId,
-                        $warehouseId
+                if (finishedIssuePending($pdo, $parent['request_code'])) {
+                    throw new DomainException(
+                        'Đơn hàng đang có phiếu chưa bàn giao.'
                     );
                 }
 
-                $reservationQuery = $pdo->prepare(
-                    "SELECT
-                        r.id AS reservation_id,
-                        r.sales_order_item_id,
-                        r.inventory_id,
-                        soi.product_id,
-                        i.lot_id,
-                        i.location_id,
-                        r.reserved_quantity
-                            - r.issued_quantity
-                            - COALESCE(pending.quantity, 0)
-                            AS quantity
-                     FROM sales_order_inventory_reservations r
-                     JOIN sales_order_items soi
-                        ON soi.id = r.sales_order_item_id
-                     JOIN inventory i
-                        ON i.id = r.inventory_id
-                     LEFT JOIN (
-                         SELECT
-                            sii.sales_order_reservation_id,
-                            SUM(sii.requested_quantity) AS quantity
-                         FROM stock_issues si
-                         JOIN stock_issue_items sii
-                            ON sii.stock_issue_id = si.id
-                         WHERE si.issue_type = 'TO_CUSTOMER'
-                           AND si.status IN (
-                               'WAITING_APPROVAL',
-                               'APPROVED'
-                           )
-                         GROUP BY sii.sales_order_reservation_id
-                     ) pending
-                        ON pending.sales_order_reservation_id = r.id
-                        WHERE soi.sales_order_id = :order_id
-                       AND i.warehouse_id = :warehouse_id
-                       AND r.reserved_quantity
-                           - r.issued_quantity
-                           - COALESCE(pending.quantity, 0) > 0.0005
-                     ORDER BY soi.product_id, i.id
-                     FOR UPDATE"
+                $selection = $_POST['finished_qty'] ?? null;
+
+                if (!is_array($selection)) {
+                    throw new DomainException('Chưa chọn lô xuất.');
+                }
+
+                $q = $pdo->prepare("
+                    SELECT id FROM sales_order_items
+                    WHERE sales_order_id = ?
+                    ORDER BY id FOR UPDATE
+                ");
+                $q->execute([$parent['id']]);
+                $salesItemIds = $q->fetchAll(PDO::FETCH_COLUMN);
+
+                $q = $pdo->prepare("
+                    SELECT id FROM inventory
+                    WHERE warehouse_id = ?
+                    ORDER BY id FOR UPDATE
+                ");
+                $q->execute([$warehouseId]);
+                $q->fetchAll();
+
+                $choices = finishedIssueChoices(
+                    $pdo,
+                    (int)$parent['id'],
+                    $warehouseId
                 );
 
-                $reservationQuery->execute([
-                    'order_id' => $parent['id'],
-                    'warehouse_id' => $warehouseId,
-                ]);
+                $map = [];
 
-                foreach ($reservationQuery->fetchAll() as $reservation) {
+                foreach ($choices as $row) {
+                    $map[(int)$row['inventory_id']] = $row;
+                }
 
-                    $productId = (int) $reservation['product_id'];
+                $selected = [];
+                $totals = [];
 
-                    $quantity = round(
-                        (float) $reservation['quantity'],
-                        3
-                    );
+                foreach ($selection as $id => $input) {
 
-                    if ($quantity <= 0) {
+                    if (!is_scalar($input)) {
+                        throw new DomainException('Số lượng không hợp lệ.');
+                    }
+
+                    $input = trim((string)$input);
+
+                    if ($input === '' || $input === '0') {
                         continue;
                     }
 
-                    $salesReservationsByProduct[$productId][] =
-                        $reservation;
+                    if (!preg_match('/^[1-9]\d*$/D', $input)) {
+                        throw new DomainException(
+                            'Số lượng xuất phải là số nguyên dương.'
+                        );
+                    }
 
-                    $requirements[$productId] = round(
-                        ($requirements[$productId] ?? 0)
-                        + $quantity,
-                        3
+                    if ((string)(int)$id !== (string)$id) {
+                        throw new DomainException('Vị trí không hợp lệ.');
+                    }
+
+                    $qty = (float)$input;
+                    $row = $map[(int)$id] ?? null;
+
+                    if (!$row || $qty > $row['available'] || $qty > 1000000000) {
+                        throw new DomainException(
+                            'Số lượng vượt tồn khả dụng hoặc vị trí không hợp lệ.'
+                        );
+                    }
+
+                    $pid = (int)$row['product_id'];
+
+                    $totals[$pid] = ($totals[$pid] ?? 0) + $qty;
+
+                    if ($totals[$pid] > $row['remaining']) {
+                        throw new DomainException(
+                            'Tổng số lượng xuất vượt lượng còn lại của đơn hàng.'
+                        );
+                    }
+
+                    $row['selected_qty'] = $qty;
+                    $selected[] = $row;
+                }
+
+                if (!$selected) {
+                    throw new DomainException('Chưa nhập số lượng xuất.');
+                }
+
+                $selectedQuantities = [];
+
+                foreach ($selected as $chosenRow) {
+                    $selectedQuantities[(int)$chosenRow['inventory_id']] =
+                        (float)$chosenRow['selected_qty'];
+                }
+
+                $earlierRemaining = [];
+                $priorityViolations = [];
+
+                foreach ($choices as $priorityRow) {
+
+                    $pid = (int)$priorityRow['product_id'];
+                    $positionId = (int)$priorityRow['inventory_id'];
+
+                    $chosenQuantity =
+                        $selectedQuantities[$positionId] ?? 0;
+
+                    if (
+                        $chosenQuantity > 0
+                        && ($earlierRemaining[$pid] ?? 0) > 0
+                    ) {
+                        $priorityViolations[] =
+                            $priorityRow['sku']
+                            . ' / '
+                            . $priorityRow['lot_number']
+                            . ' / '
+                            . $priorityRow['location_code'];
+                    }
+
+                    $earlierRemaining[$pid] =
+                        ($earlierRemaining[$pid] ?? 0)
+                        + max(
+                            0,
+                            (float)$priorityRow['available']
+                            - $chosenQuantity
+                        );
+                }
+
+                $fifoReason = trim(
+                    is_string($_POST['fifo_reason'] ?? null)
+                    ? $_POST['fifo_reason']
+                    : ''
+                );
+
+                if (mb_strlen($fifoReason, 'UTF-8') > 200) {
+                    throw new DomainException(
+                        'Lý do chọn khác FEFO/FIFO tối đa 200 ký tự.'
+                    );
+                }
+
+                if ($priorityViolations && $fifoReason === '') {
+                    throw new DomainException(
+                        'Đang chọn lô hoặc vị trí có ưu tiên thấp hơn. '
+                        . 'Hãy chọn vị trí ưu tiên trước hoặc nhập lý do.'
+                    );
+                }
+
+                if (!$priorityViolations) {
+                    $fifoReason = '';
+                }
+
+                // Giai phong phan giu cho chua xuat cua don hang.
+                // Khong thay doi ton thuc te.
+
+                $q = $pdo->prepare("
+                    SELECT
+                        r.id,
+                        r.inventory_id,
+                        r.reserved_quantity - r.issued_quantity AS held
+                    FROM sales_order_inventory_reservations r
+                    JOIN sales_order_items soi
+                        ON soi.id = r.sales_order_item_id
+                    WHERE soi.sales_order_id = ?
+                      AND r.reserved_quantity > r.issued_quantity
+                    FOR UPDATE
+                ");
+
+                $q->execute([$parent['id']]);
+
+                foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $hold) {
+
+                    $release = $pdo->prepare("
+                        UPDATE inventory
+                        SET reserved_quantity = reserved_quantity - ?
+                        WHERE id = ? AND reserved_quantity >= ?
+                    ");
+
+                    $release->execute([
+                        $hold['held'],
+                        $hold['inventory_id'],
+                        $hold['held']
+                    ]);
+
+                    if ($release->rowCount() !== 1) {
+                        throw new DomainException('Dữ liệu giữ hàng không nhất quán.');
+                    }
+
+                    $pdo->prepare("
+                        UPDATE sales_order_inventory_reservations
+                        SET reserved_quantity = issued_quantity
+                        WHERE id = ?
+                    ")->execute([$hold['id']]);
+                }
+
+                // Giu hang tai dung lo va vi tri nhan vien chon.
+
+                foreach ($selected as $row) {
+
+                    $qty = $row['selected_qty'];
+
+                    $reserved = reserveAvailableForSalesOrderItem(
+                        $pdo,
+                        (int)$row['item_id'],
+                        $warehouseId,
+                        (int)$row['inventory_id'],
+                        $qty
+                    );
+
+                    if (abs($reserved - $qty) > 0.0005) {
+                        throw new DomainException(
+                            'Tồn kho đã thay đổi. Vui lòng chọn lại.'
+                        );
+                    }
+
+                    $q = $pdo->prepare("
+                        SELECT id
+                        FROM sales_order_inventory_reservations
+                        WHERE sales_order_item_id = ?
+                          AND inventory_id = ?
+                    ");
+
+                    $q->execute([
+                        $row['item_id'],
+                        $row['inventory_id']
+                    ]);
+
+                    $reservationId = $q->fetchColumn();
+
+                    if (!$reservationId) {
+                        throw new DomainException('Không giữ được hàng.');
+                    }
+
+                    $pid = (int)$row['product_id'];
+
+                    $salesReservationsByProduct[$pid][] = [
+                        'reservation_id' => $reservationId,
+                        'lot_id' => $row['lot_id'],
+                        'location_id' => $row['location_id'],
+                        'quantity' => $qty
+                    ];
+
+                    $requirements[$pid] =
+                        ($requirements[$pid] ?? 0) + $qty;
+                }
+
+                // Giu lai hang cho phan don hang con thieu.
+
+                foreach ($salesItemIds as $itemId) {
+                    reserveAvailableForSalesOrderItem(
+                        $pdo,
+                        (int)$itemId,
+                        $warehouseId
                     );
                 }
             }
@@ -327,6 +865,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     reference_doc,
                     warehouse_id,
                     created_by,
+                    approved_by,
                     status,
                     notes
                  ) VALUES (
@@ -335,7 +874,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     :reference_doc,
                     :warehouse_id,
                     :created_by,
-                    'WAITING_APPROVAL',
+                    :approved_by,
+                    :status,
                     :notes
                  )"
             );
@@ -353,74 +893,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 'created_by' => $userId,
 
+                'approved_by' => $parent['approved_by'],
+
+                'status' => 'APPROVED',
+
                 'notes' => $isRaw
                     ? 'Xuất theo điều phối của Quản lý kho tại '
                     . $warehouse['code']
-                    . ' (FEFO).'
-                    : 'Tự phân bổ FEFO; chờ Quản lý kho duyệt và ghi sổ.'
+                    . ' - Nhân viên lựa chọn lô và vị trí theo FEFO/FIFO.'
+                    : 'Nhân viên chọn lô và vị trí, chờ bàn giao.'
             ]);
 
-            $issueId = (int) $pdo->lastInsertId();
+                        $issueId = (int) $pdo->lastInsertId();
+
+            if (!empty($fifoReason)) {
+
+                $saveFifoReason = $pdo->prepare("
+                    UPDATE stock_issues
+                    SET notes = CONCAT(COALESCE(notes, ''), ?)
+                    WHERE id = ?
+                ");
+
+                $saveFifoReason->execute([
+                    "\nNgoại lệ FEFO/FIFO: " . $fifoReason,
+                    $issueId
+                ]);
+            }
 
             // Lấy các lô đủ điều kiện theo FEFO tại kho đã duyệt.
-            $stockQuery = $pdo->prepare(
-                "SELECT
-                    i.id,
-                    i.location_id,
-                    i.lot_id,
-
-                    i.quantity
-                        - i.reserved_quantity
-                        - COALESCE((
-                            SELECT SUM(pii.requested_quantity)
-                            FROM stock_issues psi
-                            JOIN stock_issue_items pii
-                                ON pii.stock_issue_id = psi.id
-                            WHERE psi.warehouse_id = i.warehouse_id
-                              AND psi.issue_type = 'TO_WORKSHOP'
-                              AND psi.defective_return_id IS NULL
-                              AND psi.status IN (
-                                  'WAITING_APPROVAL',
-                                  'APPROVED'
-                              )
-                              AND pii.product_id = i.product_id
-                              AND pii.lot_id = i.lot_id
-                              AND pii.location_id = i.location_id
-                        ), 0) AS available,
-
-                    l.qc_status,
-                    l.expiry_date
-
-                 FROM inventory i
-
-                 JOIN product_lots l
-                    ON l.id = i.lot_id
-                   AND l.product_id = i.product_id
-
-                 JOIN products p
-                    ON p.id = i.product_id
-
-                 JOIN warehouse_locations wl
-                    ON wl.id = i.location_id
-                   AND wl.warehouse_id = i.warehouse_id
-                   AND wl.status = 1
-
-                 WHERE i.warehouse_id = :warehouse_id
-                   AND i.product_id = :product_id
-                   AND i.quantity > i.reserved_quantity
-                   AND l.qc_status = 'PASSED'
-                   AND p.status = 'ACTIVE'
-                   AND p.type = :product_type
-                   AND l.expiry_date >= CURDATE()
-
-                 ORDER BY
-                    l.expiry_date,
-                    l.mfg_date,
-                    i.last_updated,
-                    i.id
-
-                 FOR UPDATE"
-            );
 
             $itemInsert = $pdo->prepare(
                 'INSERT INTO stock_issue_items (
@@ -499,32 +999,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 // Xuất nguyên liệu theo đúng kho đã được duyệt.
-                $stockQuery->execute([
-                    'warehouse_id' => $warehouseId,
-                    'product_id' => $productId,
-                    'product_type' => $requiredType
-                ]);
-
-                $positions = $stockQuery->fetchAll();
-                $remaining = $requiredQuantity;
-
-                foreach ($positions as $position) {
-
-                    if ($remaining <= 0.0005) {
-                        break;
-                    }
-
-                    $allocated = round(
-                        min(
-                            $remaining,
-                            (float) $position['available']
-                        ),
-                        3
-                    );
-
-                    if ($allocated <= 0) {
-                        continue;
-                    }
+                foreach ($rawSelections[$productId] ?? [] as $position) {
 
                     $itemInsert->execute([
                         'issue_id' => $issueId,
@@ -532,21 +1007,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'product_id' => $productId,
                         'lot_id' => $position['lot_id'],
                         'location_id' => $position['location_id'],
-                        'quantity' => $allocated
+                        'quantity' => $position['selected_qty']
                     ]);
 
                     $createdLineCount++;
-
-                    $remaining = round(
-                        $remaining - $allocated,
-                        3
-                    );
-                }
-
-                if ($remaining > 0.0005) {
-                    throw new DomainException(
-                        'Kho không còn đủ lô đạt QC cho lượng đã điều phối. Vui lòng kiểm tra lại.'
-                    );
                 }
             }
 
@@ -562,8 +1026,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'STOCK_ISSUE',
                 $issueCode,
                 null,
-                'WAITING_APPROVAL',
-                'Kho'
+                'APPROVED',
+                'Kho',
+                $isRaw
+                    ? 'Lập phiếu theo yêu cầu nguyên liệu đã duyệt, chờ nhân viên bàn giao.'
+                    : null
             );
 
             logAudit(
@@ -585,11 +1052,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 . $issueCode
                 . ' tại kho '
                 . $warehouse['code']
-                . ' với phân bổ FEFO. Tồn kho chưa thay đổi cho đến khi Quản lý kho duyệt.';
+                . ($isRaw
+                    ? ' thành công. Hãy kiểm đếm từng vị trí và nhập số lượng thực xuất trước khi bàn giao.'
+                    : ' thành công. Chờ kiểm đếm và xác nhận bàn giao.');
 
-        } elseif (in_array($action, ['approve', 'reject'], true)) {
+        } elseif (in_array($action, ['approve', 'reject', 'handover'], true)) {
 
-            if (!$canApprove) {
+            if ($action === 'handover') {
+
+                if (!hasRole(ROLE_STAFF)) {
+                    throw new DomainException(
+                        'Chỉ nhân viên kho được xác nhận bàn giao.'
+                    );
+                }
+
+            } elseif (!$canApprove) {
                 throw new DomainException(
                     'Chỉ Quản lý kho mới được duyệt hoặc từ chối phiếu xuất.'
                 );
@@ -620,14 +1097,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $issue = $issueQuery->fetch();
 
-            if (
-                $issue === false
-                || $issue['status'] !== 'WAITING_APPROVAL'
-            ) {
-                throw new DomainException(
-                    'Phiếu xuất không còn ở trạng thái chờ duyệt.'
-                );
+            if ($issue === false) {
+                throw new DomainException('Không tìm thấy phiếu xuất.');
             }
+
+            assertWarehouseAccess((int) $issue['warehouse_id']);
+
+            $isMaterialIssue =
+                $issue['issue_type'] === 'TO_WORKSHOP'
+                && $issue['defective_return_id'] === null;
+
+            $isFinishedIssue =
+                $issue['issue_type'] === 'TO_CUSTOMER'
+                && $issue['defective_return_id'] === null;
+
+            if ($action === 'handover') {
+                if ((!$isMaterialIssue && !$isFinishedIssue)
+                    || $isRaw !== $isMaterialIssue) {
+                    throw new DomainException('Sai loại phiếu bàn giao.');
+                }
+            }
+
+            $pendingHandover = in_array(
+                $issue['status'],
+                ['WAITING_APPROVAL', 'APPROVED'],
+                true
+            );
+
+            if ($isMaterialIssue || $isFinishedIssue) {
+
+                if (!$pendingHandover) {
+                    throw new DomainException(
+                        'Phiếu không còn ở trạng thái chờ bàn giao.'
+                    );
+                }
+
+                if ($action === 'approve') {
+                    throw new DomainException(
+                        'Yêu cầu nguyên liệu đã được duyệt. Nhân viên kho phải nhập số lượng thực xuất và xác nhận bàn giao.'
+                    );
+                }
+
+            } else {
+
+                if (
+                    $action === 'handover'
+                    || $issue['status'] !== 'WAITING_APPROVAL'
+                ) {
+                    throw new DomainException(
+                        'Thao tác không phù hợp với trạng thái phiếu xuất.'
+                    );
+                }
+            }
+
+            $handoverReason = '';
+            $handoverDetails = [];
 
             $materialRequest = null;
             $salesOrder = null;
@@ -635,9 +1159,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $salesIssueQuantities = [];
 
             if (
-                $action === 'approve'
-                && $issue['defective_return_id'] === null
-                && $issue['issue_type'] === 'TO_WORKSHOP'
+                $action === 'handover'
+                && $isMaterialIssue
             ) {
 
                 $materialRequestQuery = $pdo->prepare(
@@ -645,6 +1168,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         id,
                         request_code,
                         approved_warehouse_id,
+                        approved_by,
                         status
                      FROM material_requests
                      WHERE request_code = :code
@@ -701,7 +1225,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo,
                     'STOCK_ISSUE',
                     $issue['issue_code'],
-                    'WAITING_APPROVAL',
+                    $issue['status'],
                     'CANCELLED',
                     'Kho',
                     $reason
@@ -766,7 +1290,108 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
                 }
 
-                // Kiểm tra lại phiếu xuất nguyên liệu khi duyệt.
+                if ($action === 'handover') {
+
+                    $actualInput = $_POST['actual_qty'] ?? null;
+
+                    if (
+                        !is_array($actualInput)
+                        || count($actualInput) !== count($items)
+                    ) {
+                        throw new DomainException(
+                            'Phải nhập số lượng thực xuất cho toàn bộ các dòng hàng.'
+                        );
+                    }
+
+                    $handoverReason = trim(
+                        is_string($_POST['handover_reason'] ?? null)
+                        ? $_POST['handover_reason']
+                        : ''
+                    );
+
+                    if (mb_strlen($handoverReason, 'UTF-8') > 500) {
+                        throw new DomainException(
+                            'Lý do chênh lệch tối đa 500 ký tự.'
+                        );
+                    }
+
+                    $hasDifference = false;
+                    $hasPositiveQuantity = false;
+
+                    foreach ($items as &$item) {
+
+                        $itemId = (int) $item['id'];
+                        $input = $actualInput[$itemId] ?? null;
+
+                        if (
+                            !is_string($input)
+                            || !preg_match('/^\d+$/D', $input)
+                        ) {
+                            throw new DomainException(
+                                'Số lượng thực xuất không hợp lệ. Không được bỏ trống hoặc nhập số âm.'
+                            );
+                        }
+
+                        $planned = round(
+                            (float) $item['requested_quantity'],
+                            3
+                        );
+
+                        if (!is_numeric($input)
+    || !is_finite((float) $input)
+    || (float) $input < 0
+    || floor((float) $input) !== (float) $input) {
+    throw new DomainException('So luong thuc xuat phai la so nguyen khong am.');
+}
+$actual = (float) $input;
+
+                        if (!is_finite($actual) || $actual > $planned) {
+                            throw new DomainException(
+                                'Số lượng thực xuất không được vượt số lượng dự kiến của từng lô.'
+                            );
+                        }
+
+                        $difference = round($actual - $planned, 3);
+
+                        if ($difference !== 0.0) {
+                            $hasDifference = true;
+                        }
+
+                        if ($actual > 0) {
+                            $hasPositiveQuantity = true;
+                        }
+
+                        $handoverDetails[] = [
+                            'item_id' => $itemId,
+                            'product_id' => (int) $item['product_id'],
+                            'lot_id' => (int) $item['lot_id'],
+                            'location_id' => (int) $item['location_id'],
+                            'planned_quantity' => $planned,
+                            'actual_quantity' => $actual,
+                            'difference' => $difference
+                        ];
+
+                        // Chi thay doi bien xu ly giao dich.
+                        // Khong ghi de requested_quantity trong CSDL.
+                        $item['requested_quantity'] = $actual;
+                    }
+
+                    unset($item);
+
+                    if (!$hasPositiveQuantity) {
+                        throw new DomainException(
+                            'Không thể xác nhận bàn giao khi toàn bộ số lượng thực xuất bằng 0. Hãy báo quản lý kho kiểm tra.'
+                        );
+                    }
+
+                    if ($hasDifference && $handoverReason === '') {
+                        throw new DomainException(
+                            'Có chênh lệch số lượng. Bắt buộc nhập lý do.'
+                        );
+                    }
+                }
+
+                // Kiểm tra lại phiếu xuất nguyên liệu trước khi bàn giao.
                 if ($materialRequest !== null) {
 
                     if (
@@ -809,6 +1434,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $pid = (int) $item['product_id'];
 
                         $qty = (float) $item['requested_quantity'];
+
+                        if ($action === 'handover' && $qty === 0.0) {
+                            continue;
+                        }
 
                         if ($qty <= 0) {
                             throw new DomainException(
@@ -918,7 +1547,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ) {
 
                     $salesOrderQuery = $pdo->prepare(
-                        "SELECT id, order_code, status, approved_warehouse_id
+                        "SELECT id, order_code, status, approved_warehouse_id, approved_by
                          FROM sales_orders
                          WHERE order_code = :code
                          FOR UPDATE"
@@ -1027,6 +1656,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
 
                     foreach ($items as $itemIndex => $item) {
+                        if ($action === 'handover'
+                            && (float)$item['requested_quantity'] === 0.0) {
+                            continue;
+                        }
 
                         $finishedLotCheck->execute([
                             'lot_id' => $item['lot_id'],
@@ -1191,6 +1824,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                         $productId = (int) $item['product_id'];
 
+                        if ((float)$item['requested_quantity'] <= 0) {
+                            continue;
+                        }
                         $salesIssueQuantities[$productId] = round(
                             ($salesIssueQuantities[$productId] ?? 0)
                             + (float) $item['requested_quantity'],
@@ -1264,6 +1900,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     $quantity =
                         (float) $item['requested_quantity'];
+
+                    if ($action === 'handover' && $quantity === 0.0) {
+
+                        $updateItem->execute([
+                            'quantity' => 0,
+                            'id' => $item['id']
+                        ]);
+
+                        continue;
+                    }
 
                     if ($salesOrder !== null) {
 
@@ -1352,6 +1998,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ]);
                 }
 
+                if ($action === 'handover') {
+
+                    $handoverNote = "\nBàn giao bởi: "
+                        . (currentUser()['fullname'] ?? 'Nhân viên kho')
+                        . ' (ID: ' . $userId . ')';
+
+                    if ($handoverReason !== '') {
+                        $handoverNote .= "\nLý do chênh lệch: "
+                            . $handoverReason;
+                    }
+
+                    $noteUpdate = $pdo->prepare(
+                        "UPDATE stock_issues
+                         SET notes = CONCAT(COALESCE(notes, ''), ?)
+                         WHERE id = ?"
+                    );
+
+                    $noteUpdate->execute([
+                        $handoverNote,
+                        $issueId
+                    ]);
+                }
+
                 $pdo->prepare(
                     "UPDATE stock_issues
                      SET status = 'ISSUED',
@@ -1359,7 +2028,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                          issue_date = NOW()
                      WHERE id = :id"
                 )->execute([
-                            'user_id' => $userId,
+                            'user_id' => $action === 'handover'
+                                ? ($materialRequest['approved_by'] ?? $salesOrder['approved_by'] ?? $userId)
+                                : $userId,
+
                             'id' => $issueId
                         ]);
 
@@ -1587,18 +2259,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo,
                     'STOCK_ISSUE',
                     $issue['issue_code'],
-                    'WAITING_APPROVAL',
+                    $issue['status'],
                     'ISSUED',
-                    'Kho'
+                    'Kho',
+                    $action === 'handover'
+                        ? $handoverReason
+                        : null
                 );
 
                 logAudit(
                     $pdo,
-                    'APPROVE_AND_ISSUE',
+                    $action === 'handover'
+                        ? 'HANDOVER'
+                        : 'APPROVE_AND_ISSUE',
+
                     'STOCK_ISSUE',
                     (string) $issueId,
                     [
-                        'reference' => $issue['reference_doc']
+                        'reference' => $issue['reference_doc'],
+                        'handover_by' => $action === 'handover'
+                            ? $userId
+                            : null,
+                        'reason' => $handoverReason,
+                        'items' => $handoverDetails
                     ]
                 );
             }
@@ -1617,7 +2300,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     )
                     : 'Đã duyệt phiếu, trừ tồn kho theo FEFO và ghi sổ biến động.'
                 )
-                : 'Đã từ chối phiếu xuất.';
+                : (
+                    $action === 'handover'
+                    ? 'Đã bàn giao và cập nhật tồn kho theo số lượng thực xuất.'
+                    : 'Đã từ chối phiếu xuất.'
+                );
 
         } else {
 
@@ -1671,7 +2358,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // Danh sách chứng từ đủ điều kiện lập phiếu xuất.
 $eligibleDocuments = [];
+$finishedChoicesByOrder = [];
 $issues = [];
+$issueItemsById = [];
 $loadError = null;
 
 if ($pdo !== null) {
@@ -1719,12 +2408,23 @@ if ($pdo !== null) {
                 if ($remaining) {
                     $pair['line_count'] = count($remaining);
                     $eligibleDocuments[] = $pair;
+
+                    if (hasRole(ROLE_STAFF)) {
+
+                        $finishedChoicesByOrder[$pair['code']] =
+                            rawManualIssueChoices(
+                                $pdo,
+                                (int)$pair['id'],
+                                $pair['code'],
+                                (int)$pair['warehouse_id']
+                            );
+                    }
                 }
             }
 
         } else {
             $salesQuery = $pdo->prepare(
-                "SELECT so.order_code AS code,
+                "SELECT so.id, so.order_code AS code,
                         so.approved_warehouse_id AS warehouse_id,
                         w.code AS warehouse_code,
                         so.created_at,
@@ -1753,6 +2453,22 @@ if ($pdo !== null) {
 
             $salesQuery->execute($scopeParams);
             $eligibleDocuments = $salesQuery->fetchAll();
+
+            $finishedChoicesByOrder = [];
+
+            foreach ($eligibleDocuments as $document) {
+
+                if (finishedIssuePending($pdo, $document['code'])) {
+                    continue;
+                }
+
+                $finishedChoicesByOrder[$document['code']] =
+                    finishedIssueChoices(
+                        $pdo,
+                        (int)$document['id'],
+                        (int)$document['warehouse_id']
+                    );
+            }
         }
 
         $issueQuery = $pdo->prepare(
@@ -1760,6 +2476,10 @@ if ($pdo !== null) {
                     si.issue_code,
                     si.reference_doc,
                     si.status,
+                    si.issue_type,
+                    si.defective_return_id,
+                    si.notes,
+                    si.issue_date,
                     si.created_at,
                     w.code AS warehouse_code,
                     u.fullname AS creator,
@@ -1804,6 +2524,69 @@ if ($pdo !== null) {
 
         $issues = $issueQuery->fetchAll();
 
+        if (hasRole(ROLE_STAFF, ROLE_MANAGER)) {
+
+            $rawIssueIds = [];
+
+            foreach ($issues as $row) {
+
+                if (
+                    $row['issue_type'] === ($isRaw ? 'TO_WORKSHOP' : 'TO_CUSTOMER')
+                    && $row['defective_return_id'] === null
+                ) {
+                    $rawIssueIds[] = (int) $row['id'];
+                }
+            }
+
+            if ($rawIssueIds) {
+
+                $placeholders = implode(
+                    ',',
+                    array_fill(0, count($rawIssueIds), '?')
+                );
+
+                $detailQuery = $pdo->prepare(
+                    "SELECT ii.id,
+                            ii.stock_issue_id,
+                            p.sku,
+                            p.name AS product_name,
+                            p.unit,
+                            l.lot_number,
+                            l.expiry_date,
+                            wl.location_code,
+                            ii.requested_quantity,
+                            ii.actual_quantity,
+                            CASE
+                                WHEN fs.status IN ('APPROVED','WAITING_APPROVAL')
+                                THEN " . wmsFifoDateSql() . "
+                                ELSE NULL
+                            END AS fifo_date
+                     FROM stock_issue_items ii
+                     JOIN stock_issues fs
+                        ON fs.id = ii.stock_issue_id
+                     LEFT JOIN inventory i
+                        ON i.warehouse_id = fs.warehouse_id
+                        AND i.location_id = ii.location_id
+                        AND i.product_id = ii.product_id
+                        AND i.lot_id = ii.lot_id
+                     JOIN products p ON p.id = ii.product_id
+                     JOIN product_lots l ON l.id = ii.lot_id
+                     JOIN warehouse_locations wl ON wl.id = ii.location_id
+                     WHERE ii.stock_issue_id IN ($placeholders)
+                     ORDER BY ii.stock_issue_id, ii.id"
+                );
+
+                $detailQuery->execute($rawIssueIds);
+
+                foreach ($detailQuery->fetchAll() as $item) {
+
+                    $issueItemsById[
+                        (int) $item['stock_issue_id']
+                    ][] = $item;
+                }
+            }
+        }
+
     } catch (Throwable $e) {
 
         error_log(
@@ -1843,7 +2626,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     : 'Chỉ dùng đơn hàng đã được duyệt và chỉ định kho.'
                     ?>
 
-                Phân bổ tự động theo FEFO.
+                Sắp xếp gợi ý theo FEFO.
 
             </p>
 
@@ -1851,8 +2634,8 @@ include __DIR__ . '/../../includes/navbar.php';
 
         <?php if (
             $isRaw
-            ? hasRole(ROLE_STAFF, ROLE_MANAGER)
-            : hasRole(ROLE_STAFF, ROLE_MANAGER, ROLE_SALES)
+            ? hasRole(ROLE_STAFF)
+            : hasRole(ROLE_STAFF)
         ): ?>
 
             <button class="btn btn-warning" data-bs-toggle="modal" data-bs-target="#issueModal">
@@ -1891,14 +2674,113 @@ include __DIR__ . '/../../includes/navbar.php';
 
         <strong>Quy trình:</strong>
 
-        Chứng từ được duyệt
-        → Lập phiếu xuất chờ duyệt
-        → Quản lý kho duyệt
-        → Cập nhật tồn kho và sổ biến động.
+        <?php if ($isRaw): ?>
+
+            Yêu cầu nguyên liệu đã được duyệt
+            → Nhân viên kho lập phiếu
+            → Kiểm đếm từng lô và vị trí
+            → Nhập số lượng thực xuất
+            → Xác nhận bàn giao
+            → Cập nhật tồn kho.
+
+        <?php else: ?>
+
+            Chứng từ được duyệt
+            → Lập phiếu xuất chờ duyệt
+            → Quản lý kho duyệt
+            → Cập nhật tồn kho và sổ biến động.
+
+        <?php endif; ?>
 
     </div>
 
-    <?php if (!$isRaw): ?>
+    <?php if ($isRaw && hasRole(ROLE_STAFF)): ?>
+
+<div id="pendingMaterialRequestsPanel" class="card border-warning mb-4">
+
+    <div class="card-header bg-warning-subtle">
+        <h5 class="mb-0 fw-bold">
+            <i class="fa-solid fa-bell me-2"></i>
+            Yêu cầu xuất nguyên liệu chờ xử lý
+            <span class="badge bg-danger">
+                <?= count($eligibleDocuments) ?>
+            </span>
+        </h5>
+    </div>
+
+    <div class="card-body">
+
+        <?php if (!$eligibleDocuments): ?>
+
+            <p class="text-muted mb-0">
+                Không có yêu cầu nguyên liệu chờ lập phiếu xuất.
+            </p>
+
+        <?php else: ?>
+
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Mã yêu cầu</th>
+                            <th>Kho được chỉ định</th>
+                            <th>Số dòng nguyên liệu còn cần</th>
+                            <th>Trạng thái</th>
+                            <th>Thao tác</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+
+                    <?php foreach ($eligibleDocuments as $document): ?>
+
+                        <tr>
+                            <td class="fw-bold">
+                                <?= wmsEsc($document['code']) ?>
+                            </td>
+
+                            <td>
+                                <?= wmsEsc($document['warehouse_code']) ?>
+                            </td>
+
+                            <td>
+                                <?= (int) $document['line_count'] ?>
+                            </td>
+
+                            <td>
+                                <span class="badge bg-success">
+                                    Đã duyệt
+                                </span>
+                            </td>
+
+                            <td>
+                                <button type="button"
+                                    class="btn btn-sm btn-primary"
+                                    data-reference="<?= wmsEsc($document['code']) ?>"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#issueModal"
+                                    onclick="document.querySelector('#issueModal select[name=reference_code]').value = this.dataset.reference;">
+
+                                    Lập phiếu xuất
+
+                                </button>
+                            </td>
+                        </tr>
+
+                    <?php endforeach; ?>
+
+                    </tbody>
+                </table>
+            </div>
+
+        <?php endif; ?>
+
+    </div>
+
+</div>
+
+<?php endif; ?>
+
+<?php if (!$isRaw): ?>
 
         <?php if ($eligibleDocuments === []): ?>
 
@@ -1955,6 +2837,18 @@ include __DIR__ . '/../../includes/navbar.php';
 
                 <?php foreach ($issues as $issue): ?>
 
+                    <?php
+                    $rawMaterialRow = $issue['issue_type'] === ($isRaw ? 'TO_WORKSHOP' : 'TO_CUSTOMER')
+                        && $issue['defective_return_id'] === null;
+
+                    $waitingHandover = $rawMaterialRow
+                        && in_array(
+                            $issue['status'],
+                            ['APPROVED', 'WAITING_APPROVAL'],
+                            true
+                        );
+                    ?>
+
                     <tr>
 
                         <td class="fw-semibold">
@@ -1985,7 +2879,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                             <?= number_format(
                                 (float) $issue['total_quantity'],
-                                3,
+                                0,
                                 ',',
                                 '.'
                             ) ?>
@@ -2009,7 +2903,21 @@ include __DIR__ . '/../../includes/navbar.php';
                                 )
                                 ?>">
 
-                                <?= wmsEsc($issue['status']) ?>
+                                <?= wmsEsc(
+                                    $waitingHandover
+                                        ? 'Chờ bàn giao'
+                                        : (
+                                            $rawMaterialRow
+                                            && $issue['status'] === 'ISSUED'
+                                                ? 'Đã bàn giao'
+                                                : (
+                                                    $rawMaterialRow
+                                                    && $issue['status'] === 'CANCELLED'
+                                                        ? 'Đã hủy'
+                                                        : $issue['status']
+                                                )
+                                        )
+                                ) ?>
 
                             </span>
 
@@ -2017,7 +2925,46 @@ include __DIR__ . '/../../includes/navbar.php';
 
                         <td>
 
-                            <?php if (
+                            <?php if ($rawMaterialRow): ?>
+
+                                <?php if (hasRole(ROLE_STAFF, ROLE_MANAGER)): ?>
+
+                                    <button type="button"
+                                        class="btn btn-sm btn-outline-primary"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#handover<?= (int) $issue['id'] ?>">
+
+                                        <?= $waitingHandover && hasRole(ROLE_STAFF)
+                                            ? 'Kiểm đếm / Bàn giao'
+                                            : 'Xem chi tiết' ?>
+
+                                    </button>
+
+                                <?php endif; ?>
+
+                                <?php if ($waitingHandover && $canApprove): ?>
+
+                                    <form method="post" class="d-inline"
+                                        onsubmit="const r = prompt('Lý do hủy phiếu:'); if (!r) return false; this.reason.value = r; return confirm('Hủy phiếu chưa bàn giao?');">
+
+                                        <?= csrfField() ?>
+
+                                        <input type="hidden" name="issue_id"
+                                            value="<?= (int) $issue['id'] ?>">
+
+                                        <input type="hidden" name="reason">
+
+                                        <button type="submit"
+                                            class="btn btn-sm btn-outline-danger"
+                                            name="action" value="reject">
+                                            Hủy phiếu
+                                        </button>
+
+                                    </form>
+
+                                <?php endif; ?>
+
+                            <?php elseif (
                                 $canApprove
                                 && $issue['status'] === 'WAITING_APPROVAL'
                             ): ?>
@@ -2088,9 +3035,319 @@ include __DIR__ . '/../../includes/navbar.php';
 
 </div>
 
+<?php if (hasRole(ROLE_STAFF, ROLE_MANAGER)): ?>
+
+    <?php foreach ($issues as $issue): ?>
+
+        <?php
+        if (
+            $issue['issue_type'] !== ($isRaw ? 'TO_WORKSHOP' : 'TO_CUSTOMER')
+            || $issue['defective_return_id'] !== null
+        ) {
+            continue;
+        }
+
+        $rows = $issueItemsById[(int) $issue['id']] ?? [];
+
+        $canHandover = hasRole(ROLE_STAFF)
+            && in_array(
+                $issue['status'],
+                ['APPROVED', 'WAITING_APPROVAL'],
+                true
+            )
+            && !empty($rows);
+
+        $isIssued = $issue['status'] === 'ISSUED';
+        ?>
+
+        <div class="modal fade"
+            id="handover<?= (int) $issue['id'] ?>"
+            tabindex="-1" aria-hidden="true">
+
+            <div class="modal-dialog modal-xl">
+
+                <div class="modal-content">
+
+                    <form method="post"
+                        onsubmit="return confirm('Xác nhận số lượng thực xuất và bàn giao hàng hóa?');">
+
+                        <?= csrfField() ?>
+
+                        <input type="hidden" name="action" value="handover">
+
+                        <input type="hidden" name="issue_id"
+                            value="<?= (int) $issue['id'] ?>">
+
+                        <div class="modal-header">
+
+                            <h5 class="modal-title fw-bold">
+
+                                Phiếu xuất kho
+
+                                <?= wmsEsc($issue['issue_code']) ?>
+
+                            </h5>
+
+                            <button type="button"
+                                class="btn-close"
+                                data-bs-dismiss="modal">
+                            </button>
+
+                        </div>
+
+                        <div class="modal-body">
+
+                            <div class="row g-3 mb-3">
+
+                                <div class="col-md-4">
+                                    <strong>Chứng từ căn cứ:</strong>
+                                    <?= wmsEsc($issue['reference_doc']) ?>
+                                </div>
+
+                                <div class="col-md-4">
+                                    <strong>Kho xuất:</strong>
+                                    <?= wmsEsc($issue['warehouse_code']) ?>
+                                </div>
+
+                                <div class="col-md-4">
+                                    <strong>Người lập:</strong>
+                                    <?= wmsEsc($issue['creator']) ?>
+                                </div>
+
+                            </div>
+
+                            <?php if ($canHandover): ?>
+
+                                <div class="alert alert-warning">
+
+                                    Kiểm đếm thực tế tại từng vị trí.
+                                    Không nhập số lượng dự kiến nếu chưa kiểm đếm.
+                                    Có chênh lệch phải ghi rõ lý do.
+
+                                </div>
+
+                            <?php endif; ?>
+
+                            <div class="table-responsive">
+
+                                <table class="table table-bordered align-middle">
+
+                                    <thead class="table-light">
+
+                                        <tr>
+
+                                            <th>Hàng hóa</th>
+                                            <th>Số lô</th>
+                                            <th>Hạn sử dụng</th>
+                                            <th>Ngày nhập còn tồn</th>
+                                            <th>Vị trí</th>
+                                            <th>Đơn vị</th>
+                                            <th>SL dự kiến</th>
+                                            <th>SL thực xuất</th>
+                                            <th>Chênh lệch</th>
+
+                                        </tr>
+
+                                    </thead>
+
+                                    <tbody>
+
+                                    <?php foreach ($rows as $item): ?>
+
+                                        <tr>
+
+                                            <td>
+
+                                                <strong><?= wmsEsc($item['sku']) ?></strong>
+
+                                                <div><?= wmsEsc($item['product_name']) ?></div>
+
+                                            </td>
+
+                                            <td>
+                                                <?= wmsEsc($item['lot_number']) ?>
+                                            </td>
+
+                                            <td>
+                                                <?= wmsEsc($item['expiry_date']) ?>
+                                            </td>
+
+                                            <td>
+                                                <?= $isIssued
+                                                    ? '—'
+                                                    : wmsEsc(
+                                                        $item['fifo_date']
+                                                        ?? 'Chưa đủ lịch sử'
+                                                    )
+                                                ?>
+                                            </td>
+
+                                            <td>
+                                                <code><?= wmsEsc($item['location_code']) ?></code>
+                                            </td>
+
+                                            <td>
+                                                <?= wmsEsc($item['unit']) ?>
+                                            </td>
+
+                                            <td class="fw-bold">
+
+                                                <?= number_format(
+                                                    (float) $item['requested_quantity'],
+                                                    0,
+                                                    ',',
+                                                    '.'
+                                                ) ?>
+
+                                            </td>
+
+                                            <td style="min-width: 140px">
+
+                                                <?php if ($canHandover): ?>
+
+                                                    <input
+                                                        type="number"
+                                                        class="form-control"
+                                                        name="actual_qty[<?= (int) $item['id'] ?>]"
+                                                        min="0"
+                                                        max="<?= wmsEsc($item['requested_quantity']) ?>"
+                                                        step="1"
+                                                        placeholder="Nhập thực tế"
+                                                        data-planned="<?= wmsEsc($item['requested_quantity']) ?>"
+                                                        required
+                                                        oninput="const cell = this.closest('tr').querySelector('.qty-difference'); cell.textContent = this.value === '' ? '—' : Number((Number(this.value) - Number(this.dataset.planned)).toFixed(3)).toLocaleString('vi-VN');">
+
+                                                <?php elseif ($isIssued): ?>
+
+                                                    <?= number_format(
+                                                        (float) $item['actual_quantity'],
+                                                        0,
+                                                        ',',
+                                                        '.'
+                                                    ) ?>
+
+                                                <?php else: ?>
+
+                                                    —
+
+                                                <?php endif; ?>
+
+                                            </td>
+
+                                            <td class="qty-difference text-danger fw-bold">
+
+                                                <?php if ($isIssued): ?>
+
+                                                    <?= number_format(
+                                                        (float) $item['actual_quantity']
+                                                        - (float) $item['requested_quantity'],
+                                                        3,
+                                                        ',',
+                                                        '.'
+                                                    ) ?>
+
+                                                <?php else: ?>
+
+                                                    —
+
+                                                <?php endif; ?>
+
+                                            </td>
+
+                                        </tr>
+
+                                    <?php endforeach; ?>
+
+                                    <?php if (!$rows): ?>
+
+                                        <tr>
+
+                                            <td colspan="9" class="text-center text-muted">
+                                                Không có dữ liệu chi tiết phiếu.
+                                            </td>
+
+                                        </tr>
+
+                                    <?php endif; ?>
+
+                                    </tbody>
+
+                                </table>
+
+                            </div>
+
+                            <?php if ($canHandover): ?>
+
+                                <label class="form-label fw-bold">
+                                    Lý do chênh lệch
+                                </label>
+
+                                <textarea
+                                    class="form-control"
+                                    name="handover_reason"
+                                    rows="3"
+                                    maxlength="500"
+                                    placeholder="Bắt buộc ghi lý do nếu số lượng thực xuất khác số lượng dự kiến"></textarea>
+
+                            <?php endif; ?>
+
+                            <?php if ($isIssued): ?>
+
+                                <div class="alert alert-success mt-3">
+
+                                    <strong>Thời điểm bàn giao:</strong>
+
+                                    <?= wmsEsc($issue['issue_date']) ?>
+
+                                    <div class="mt-2">
+                                        <?= nl2br(wmsEsc($issue['notes'])) ?>
+                                    </div>
+
+                                </div>
+
+                            <?php endif; ?>
+
+                        </div>
+
+                        <div class="modal-footer">
+
+                            <button type="button"
+                                class="btn btn-secondary"
+                                data-bs-dismiss="modal">
+
+                                Đóng
+
+                            </button>
+
+                            <?php if ($canHandover): ?>
+
+                                <button type="submit" class="btn btn-success">
+
+                                    <i class="fa-solid fa-check me-1"></i>
+
+                                    Xác nhận bàn giao
+
+                                </button>
+
+                            <?php endif; ?>
+
+                        </div>
+
+                    </form>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    <?php endforeach; ?>
+
+<?php endif; ?>
+
 <div class="modal fade" id="issueModal" tabindex="-1" aria-hidden="true">
 
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
 
         <div class="modal-content">
 
@@ -2150,7 +3407,324 @@ include __DIR__ . '/../../includes/navbar.php';
 
                     </select>
 
-                    <?php if ($isRaw): ?>
+<?php if (hasRole(ROLE_STAFF)): ?>
+
+<div class="alert alert-info mt-3">
+    Tích chọn lô và vị trí muốn xuất, sau đó nhập số lượng dự kiến.
+    Ưu tiên FEFO trước, sau đó FIFO nếu cùng hạn sử dụng. Không tự động chọn lô.
+</div>
+
+<?php foreach ($eligibleDocuments as $document): ?>
+
+<section class="finished-choice mt-3"
+    data-reference="<?= wmsEsc($document['code']) ?>"
+    hidden>
+
+    <h6 class="fw-bold">
+        <?= wmsEsc($document['code']) ?>
+        -
+        <?= wmsEsc($document['warehouse_code']) ?>
+    </h6>
+
+    <?php $positions = $finishedChoicesByOrder[$document['code']] ?? []; ?>
+
+    <?php if (!$positions): ?>
+
+        <div class="alert alert-warning">
+            Không có lô khả dụng hoặc đơn hàng đang có phiếu chờ bàn giao.
+        </div>
+
+    <?php else: ?>
+
+    <div class="table-responsive">
+        <table class="table table-bordered align-middle">
+
+            <thead class="table-light">
+                <tr>
+                    <th><?= $isRaw ? "Nguyên liệu" : "Thành phẩm" ?></th>
+                    <th>Số lô</th>
+                    <th>Hạn sử dụng</th>
+                    <th>Ngày nhập còn tồn</th>
+                    <th>Ưu tiên</th>
+                    <th>Vị trí</th>
+                    <th>Nhu cầu còn lại</th>
+                    <th>Khả dụng</th>
+                    <th>SL dự kiến xuất</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+            <?php $priorityByProduct = []; ?>
+
+            <?php foreach ($positions as $position): ?>
+
+                <?php
+                    $pid = (int)$position['product_id'];
+
+                    $priorityByProduct[$pid] =
+                        ($priorityByProduct[$pid] ?? 0) + 1;
+
+                    $priority = $priorityByProduct[$pid];
+                ?>
+
+                <tr>
+                    <td>
+                        <strong><?= wmsEsc($position['sku']) ?></strong>
+                        <div><?= wmsEsc($position['name']) ?></div>
+                    </td>
+
+                    <td><?= wmsEsc($position['lot_number']) ?></td>
+
+                    <td><?= wmsEsc($position['expiry_date']) ?></td>
+
+                    <td>
+                        <?= wmsEsc(
+                            $position['fifo_date']
+                            ?? 'Chưa đủ lịch sử'
+                        ) ?>
+                    </td>
+
+                    <td>
+                        <?php if ($priority === 1): ?>
+                            <span class="badge bg-success">
+                                Ưu tiên 1
+                            </span>
+                        <?php else: ?>
+                            <span class="badge bg-secondary">
+                                Ưu tiên <?= $priority ?>
+                            </span>
+                        <?php endif; ?>
+                    </td>
+
+                    <td><?= wmsEsc($position['location_code']) ?></td>
+
+                    <td>
+                        <?= number_format((float)$position['remaining'], 0, ',', '.') ?>
+                        <?= wmsEsc($position['unit']) ?>
+                    </td>
+
+                    <td class="text-success fw-bold">
+                        <?= number_format((float)$position['available'], 0, ',', '.') ?>
+                        <?= wmsEsc($position['unit']) ?>
+                    </td>
+
+                    <td style="min-width:170px">
+
+                        <div class="form-check mb-2">
+
+                            <label class="form-check-label">
+
+                                <input type="checkbox"
+                                    class="form-check-input finished-pick"
+                                    disabled>
+
+                                Chọn vị trí này
+
+                            </label>
+
+                        </div>
+
+                        <div class="input-group">
+                            <input type="number"
+                                class="form-control finished-qty"
+                                name="finished_qty[<?= (int)$position['inventory_id'] ?>]"
+                                min="0"
+                                max="<?= (int)$position['available'] ?>"
+                                step="1"
+                                data-product="<?= (int)$position['product_id'] ?>"
+                                data-priority="<?= $priority ?>"
+                                data-remaining="<?= (int)($position['request_limit'] ?? $position['remaining']) ?>"
+                                placeholder="Nhập SL"
+                                disabled>
+
+                            <span class="input-group-text">
+                                <?= wmsEsc($position['unit']) ?>
+                            </span>
+                        </div>
+
+                    </td>
+                </tr>
+
+            <?php endforeach; ?>
+
+            </tbody>
+        </table>
+    </div>
+
+    <?php endif; ?>
+
+</section>
+
+<?php endforeach; ?>
+
+<div id="fifoWarning" class="alert alert-warning mt-3" hidden>
+    Vị trí ưu tiên cao hơn vẫn còn hàng.
+    Nếu muốn xuất khác thứ tự FEFO/FIFO,
+    bắt buộc nhập lý do.
+</div>
+
+<div class="mt-3" id="fifoReasonPanel" hidden>
+
+    <label class="form-label fw-bold">
+        Lý do xuất khác thứ tự FEFO/FIFO
+    </label>
+
+    <textarea
+        name="fifo_reason"
+        id="fifoReason"
+        class="form-control"
+        maxlength="200"
+        rows="2"
+        placeholder="Nhập lý do chọn vị trí khác..."></textarea>
+
+</div>
+
+<div id="finishedQtyMessage" class="fw-bold mt-2"></div>
+
+<script>
+(() => {
+
+    const modal = document.getElementById('issueModal');
+    const select = modal.querySelector('[name="reference_code"]');
+    const form = select.closest('form');
+    const message = document.getElementById('finishedQtyMessage');
+
+    function validate() {
+        let total = 0;
+        let selectedPositions = 0;
+        let valid = true;
+        const sums = {};
+        const earlierRemaining = {};
+        let priorityViolation = false;
+
+        modal.querySelectorAll(
+            '.finished-choice:not([hidden]) .finished-qty'
+        ).forEach(input => {
+
+            const pick = input.closest('td').querySelector('.finished-pick');
+
+            input.disabled = !pick.checked;
+            input.required = pick.checked;
+
+            if (!pick.checked) {
+                input.value = '';
+            }
+
+            const qty = Number(input.value || 0);
+
+            if (
+                pick.checked
+                && (!Number.isInteger(qty) || qty <= 0)
+            ) {
+                valid = false;
+            }
+            const pid = input.dataset.product;
+
+            sums[pid] = (sums[pid] || 0) + qty;
+
+            if (
+                qty > 0
+                && (earlierRemaining[pid] || 0) > 0
+            ) {
+                priorityViolation = true;
+            }
+
+            earlierRemaining[pid] =
+                (earlierRemaining[pid] || 0)
+                + Math.max(0, Number(input.max) - qty);
+
+            if (!Number.isInteger(qty)
+                || qty < 0
+                || qty > Number(input.max)
+                || sums[pid] > Number(input.dataset.remaining)) {
+                valid = false;
+            }
+
+            if (pick.checked && qty > 0) {
+                selectedPositions++;
+            }
+
+            total += qty;
+        });
+
+        message.textContent = valid
+            ? 'Đã chọn ' + selectedPositions + ' vị trí xuất hàng'
+            : 'Số lượng vượt tồn kho hoặc nhu cầu.';
+
+        message.className = valid
+            ? 'text-success fw-bold mt-2'
+            : 'text-danger fw-bold mt-2';
+
+        const warning = document.getElementById('fifoWarning');
+        const reasonPanel = document.getElementById('fifoReasonPanel');
+        const reason = document.getElementById('fifoReason');
+
+        warning.hidden = !priorityViolation;
+        reasonPanel.hidden = !priorityViolation;
+
+        reason.required = priorityViolation;
+
+        if (!priorityViolation) {
+            reason.value = '';
+        }
+
+        const reasonValid =
+            !priorityViolation
+            || reason.value.trim() !== '';
+
+        return valid && total > 0 && reasonValid;
+    }
+
+    function refresh() {
+        modal.querySelectorAll('.finished-choice').forEach(panel => {
+
+            const show = panel.dataset.reference === select.value;
+
+            panel.hidden = !show;
+
+            panel.querySelectorAll('.finished-pick').forEach(pick => {
+
+                pick.disabled = !show;
+
+                if (!show) {
+                    pick.checked = false;
+                }
+
+                const input = pick.closest('td').querySelector(
+                    '.finished-qty'
+                );
+
+                input.disabled = !show || !pick.checked;
+                input.required = show && pick.checked;
+
+                if (input.disabled) {
+                    input.value = '';
+                }
+            });
+        });
+
+        validate();
+    }
+
+    select.addEventListener('change', refresh);
+    modal.addEventListener('shown.bs.modal', refresh);
+    modal.addEventListener('input', validate);
+
+    form.addEventListener('submit', event => {
+        if (!validate()) {
+            event.preventDefault();
+            alert('Hãy nhập số lượng xuất hợp lệ.');
+        }
+    });
+
+    refresh();
+
+})();
+</script>
+
+<?php endif; ?>
+<?php if ($isRaw): ?>
 
                         <div class="form-text">
 
@@ -2186,8 +3760,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <button type="submit" class="btn btn-warning" <?= $eligibleDocuments === []
                         ? 'disabled'
                         : ''
-                        ?>> Lập
-                        phiếu chờ duyệt </button>
+                        ?>> <?= $isRaw ? "Lập phiếu xuất" : "Lập phiếu xuất" ?> </button>
 
                 </div>
 

@@ -14,7 +14,14 @@ $activeAuditAssignments = getActiveAuditCountingAssignments(
     $pdo,
     (int) (currentUser()['id'] ?? 0)
 );
-$hideStockForAudit = $activeAuditAssignments !== [];
+$hideStockForAudit = $activeAuditAssignments !== [] || staffAuditRestricted();
+
+$showStock = hasRole(
+    ROLE_DIRECTOR,
+    ROLE_MANAGER,
+    ROLE_STAFF,
+    ROLE_PLANNING
+);
 $tab = ($_GET['tab'] ?? 'products') === 'lots' ? 'lots' : 'products';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -186,6 +193,21 @@ if ($pdo !== null) {
 
     $pSql .= ' GROUP BY p.id ORDER BY p.type, p.sku';
 
+    if (!$showStock) {
+
+        $pSql = str_replace(
+            [
+                'COALESCE(SUM(i.quantity), 0) AS total_stock',
+                'LEFT JOIN inventory i ON i.product_id = p.id'
+            ],
+            [
+                'NULL AS total_stock',
+                ''
+            ],
+            $pSql
+        );
+    }
+
     $pStmt = $pdo->prepare($pSql);
     $pStmt->execute($pParams);
     $products = $pStmt->fetchAll();
@@ -237,6 +259,21 @@ if ($pdo !== null) {
     }
 
     $lSql .= ' GROUP BY l.id ORDER BY l.expiry_date ASC, l.id DESC';
+
+    if (!$showStock) {
+
+        $lSql = str_replace(
+            [
+                'COALESCE(SUM(i.quantity), 0) AS lot_stock',
+                'LEFT JOIN inventory i ON i.lot_id = l.id'
+            ],
+            [
+                'NULL AS lot_stock',
+                ''
+            ],
+            $lSql
+        );
+    }
 
     $lStmt = $pdo->prepare($lSql);
     $lStmt->execute($lParams);
@@ -316,11 +353,13 @@ include __DIR__ . '/../../includes/navbar.php';
                             <th>Tên hàng hóa</th>
                             <th>Phân loại</th>
                             <th>ĐVT</th>
-                            <th class="text-center">
+                            <?php if ($showStock): ?>
+<th class="text-center">
                                 <?= $staffWarehouse !== null
                                     ? 'Tồn tại kho / Định mức'
                                     : 'Tồn tổng / Định mức' ?>
                             </th>
+<?php endif; ?>
                             <th class="text-end">Giá vốn</th>
                             <th>Trạng thái</th>
                             <?php if ($canManage): ?>
@@ -344,6 +383,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     </span>
                                 </td>
                                 <td><?= wmsEsc($p['unit']) ?></td>
+                                <?php if ($showStock): ?>
                                 <td class="text-center">
                                     <?php if ($hideStockForAudit): ?>
                                         <span class="badge bg-warning-subtle text-warning-emphasis">Đang ẩn khi kiểm kê</span>
@@ -357,6 +397,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <?= number_format((int) $p['max_stock']) ?>
                                     </div>
                                 </td>
+<?php endif; ?>
                                 <td class="text-end"><?= formatCurrency((float) $p['cost_price']) ?></td>
                                 <td>
                                     <span
@@ -376,7 +417,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <?php endforeach; ?>
                         <?php if ($products === []): ?>
                             <tr>
-                                <td colspan="8" class="text-center text-muted py-4">Không tìm thấy hàng hóa phù hợp.</td>
+                                <td colspan="<?= 6 + ($showStock ? 1 : 0) + ($canManage ? 1 : 0) ?>" class="text-center text-muted py-4">Không tìm thấy hàng hóa phù hợp.</td>
                             </tr>
                         <?php endif; ?>
                     </tbody>
@@ -396,11 +437,13 @@ include __DIR__ . '/../../includes/navbar.php';
                             <th>Hạn sử dụng (FEFO)</th>
                             <th class="text-end">Đơn giá gốc</th>
                             <th>Trạng thái QC</th>
-                            <th class="text-end">
+                            <?php if ($showStock): ?>
+<th class="text-end">
                                 <?= $staffWarehouse !== null
                                     ? 'Tồn tại kho'
                                     : 'Tồn hiện tại' ?>
                             </th>
+<?php endif; ?>
                         </tr>
                     </thead>
                     <tbody>
@@ -432,6 +475,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     ?>
                                     <span class="badge <?= $qcBadge ?>"><?= $qcText ?></span>
                                 </td>
+                                <?php if ($showStock): ?>
                                 <td class="text-end fw-bold">
                                     <?php if ($hideStockForAudit): ?>
                                         <span class="badge bg-warning-subtle text-warning-emphasis">Đang ẩn khi kiểm kê</span>
@@ -440,11 +484,12 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <?= wmsEsc($lot['unit']) ?>
                                     <?php endif; ?>
                                 </td>
+<?php endif; ?>
                             </tr>
                         <?php endforeach; ?>
                         <?php if ($lots === []): ?>
                             <tr>
-                                <td colspan="8" class="text-center text-muted py-4">Chưa có lô hàng nào.</td>
+                                <td colspan="<?= $showStock ? 8 : 7 ?>" class="text-center text-muted py-4">Chưa có lô hàng nào.</td>
                             </tr>
                         <?php endif; ?>
                     </tbody>

@@ -10,6 +10,207 @@ require_once __DIR__ . '/../../config/database.php';
 requirePageAccess('dashboard');
 $currentUser = currentUser();
 
+$blindAudit = staffAuditRestricted();
+
+if (
+    $blindAudit
+    || hasRole(
+        ROLE_QC,
+        ROLE_PROCUREMENT,
+        ROLE_PLANNING,
+        ROLE_SALES
+    )
+) {
+
+    $pageTitle = $blindAudit
+        ? 'Kho đang kiểm kê'
+        : 'Bảng điều khiển';
+
+    include __DIR__ . '/../../includes/header.php';
+    include __DIR__ . '/../../includes/sidebar.php';
+    include __DIR__ . '/../../includes/navbar.php';
+
+    ?>
+
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-body p-4">
+
+            <h4 class="fw-bold mb-2">
+
+                <?= $blindAudit
+                    ? 'Kho đang thực hiện kiểm kê'
+                    : htmlspecialchars(
+                        $currentUser['role_name'],
+                        ENT_QUOTES,
+                        'UTF-8'
+                    ) ?>
+
+            </h4>
+
+            <div class="text-muted">
+
+                Xin chào
+                <?= htmlspecialchars(
+                    $currentUser['fullname'],
+                    ENT_QUOTES,
+                    'UTF-8'
+                ) ?>
+
+            </div>
+
+        </div>
+    </div>
+
+    <?php if ($blindAudit): ?>
+
+        <div class="alert alert-warning">
+
+            <h5 class="fw-bold">
+                <i class="fa-solid fa-lock me-2"></i>
+                Đang áp dụng kiểm kê mù
+            </h5>
+
+            <p>
+                Tạm thời không được tra cứu tồn kho,
+                xem số lượng sổ sách hoặc thực hiện
+                nhập, xuất, điều chuyển hàng hóa.
+            </p>
+
+            <p>
+                Hãy kiểm đếm hàng hóa thực tế
+                và nhập số lượng đã đếm.
+                Quyền nghiệp vụ sẽ tự động trở lại
+                sau khi kiểm kê hoàn tất
+                và kho được mở khóa.
+            </p>
+
+            <a class="btn btn-primary"
+               href="<?= BASE_URL ?>/pages/audits/">
+
+                <i class="fa-solid fa-clipboard-check me-2"></i>
+                Thực hiện kiểm kê
+
+            </a>
+
+        </div>
+
+    <?php else: ?>
+
+        <?php
+
+        $actions = [
+            [
+                'inventory',
+                '/pages/inventory/',
+                'Tra cứu tồn kho',
+                'fa-cubes'
+            ],
+            [
+                'production_planning',
+                '/pages/production_planning/',
+                'Kế hoạch sản xuất',
+                'fa-calendar-days'
+            ],
+            [
+                'material_requests',
+                '/pages/material_requests/',
+                'Yêu cầu nguyên liệu',
+                'fa-file-lines'
+            ],
+            [
+                'po',
+                '/pages/po/',
+                'Đơn mua hàng',
+                'fa-cart-shopping'
+            ],
+            [
+                'sales_orders',
+                '/pages/sales_orders/',
+                'Đơn bán hàng',
+                'fa-truck-fast'
+            ],
+            [
+                'qaqc',
+                '/pages/qaqc/',
+                'Kiểm định chất lượng',
+                'fa-microscope'
+            ],
+            [
+                'qaqc',
+                '/pages/qaqc/production_output.php',
+                'Kiểm định thành phẩm',
+                'fa-clipboard-check'
+            ],
+            [
+                'products',
+                '/pages/products/',
+                'Hàng hóa và số lô',
+                'fa-boxes-stacked'
+            ],
+            [
+                'partners',
+                '/pages/partners/',
+                'Đối tác',
+                'fa-handshake'
+            ],
+            [
+                'defective',
+                '/pages/defective/',
+                'Hàng lỗi và trả về',
+                'fa-triangle-exclamation'
+            ],
+            [
+                'documents',
+                '/pages/documents/',
+                'Kho chứng từ và tiến độ',
+                'fa-folder-open'
+            ]
+        ];
+
+        ?>
+
+        <h5 class="fw-bold mb-3">
+            Chức năng nghiệp vụ
+        </h5>
+
+        <div class="row g-3">
+
+            <?php foreach ($actions as $action): ?>
+
+                <?php if (!canAccessPage($action[0])) continue; ?>
+
+                <div class="col-md-6 col-xl-4">
+
+                    <a class="card border-0 shadow-sm h-100 text-decoration-none text-dark"
+                       href="<?= BASE_URL . $action[1] ?>">
+
+                        <div class="card-body p-4">
+
+                            <i class="fa-solid <?= $action[3] ?> fa-2x text-danger mb-3"></i>
+
+                            <h5 class="fw-bold mb-0">
+                                <?= $action[2] ?>
+                            </h5>
+
+                        </div>
+
+                    </a>
+
+                </div>
+
+            <?php endforeach; ?>
+
+        </div>
+
+    <?php endif; ?>
+
+    <?php
+
+    include __DIR__ . '/../../includes/footer.php';
+
+    exit;
+}
+
 // DASHBOARD RIENG CHO 5 PHAN XUONG
 if ($currentUser['role'] === ROLE_WORKSHOP) {
 
@@ -1226,7 +1427,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                         <code><?= wmsEsc($item['location_code']) ?></code>
                                     </td>
                                     <td class="fw-bold text-danger">
-                                        <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                        <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
                                         <?= wmsEsc($item['unit']) ?>
                                     </td>
                                     <td>
@@ -1318,7 +1519,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                         </div>
                                     </td>
                                     <td>
-                                        <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                        <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
                                         <?= wmsEsc($item['unit']) ?>
                                     </td>
                                     <td>
@@ -1391,7 +1592,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                     <td><?= wmsEsc($item['lot_number']) ?></td>
 
                                     <td>
-                                        <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                        <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
                                         <?= wmsEsc($item['unit']) ?>
                                     </td>
 
@@ -1646,7 +1847,7 @@ if ($currentUser['role'] === ROLE_DIRECTOR) {
                     (SELECT COUNT(*) FROM (
                         SELECT p.id
                         FROM products p
-                        LEFT JOIN inventory i ON i.product_id = p.id
+                        LEFT JOIN inventory i ON i.product_id = p.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> 'DEFECTIVE_RETURN' AND status = 'ACTIVE' AND is_audit_locked = 0) AND i.lot_id IN (SELECT id FROM product_lots WHERE qc_status = 'PASSED' AND expiry_date >= CURDATE())
                         WHERE p.status = 'ACTIVE'
                         GROUP BY p.id, p.min_stock
                         HAVING COALESCE(SUM(i.quantity - i.reserved_quantity), 0) < p.min_stock
@@ -1788,7 +1989,7 @@ $recentTransactions = [
         'type' => 'Nhập đường tinh luyện (PO)',
         'type_badge' => 'primary',
         'ref' => 'PO-2026-11-001',
-        'warehouse' => 'Kho Đường & siro (KNL-01)',
+        'warehouse' => 'Kho nguyên liệu 01 (KNL-01)',
         'creator' => 'Nguyễn Nhân Viên (Thủ kho)',
         'time' => '10 phút trước',
         'status' => 'Đã kiểm định QC Đạt',
@@ -1799,7 +2000,7 @@ $recentTransactions = [
         'type' => 'Cấp siro cho dây chuyền',
         'type_badge' => 'warning text-dark',
         'ref' => 'YC-PHACHE-042',
-        'warehouse' => 'Kho Nước cốt (KNL-02)',
+        'warehouse' => 'Kho nguyên liệu 02 (KNL-02)',
         'creator' => 'Lê Quản Lý Kho',
         'time' => '45 phút trước',
         'status' => 'Chờ duyệt xuất',
@@ -1810,7 +2011,7 @@ $recentTransactions = [
         'type' => 'Nhập Coca-Cola thành phẩm',
         'type_badge' => 'info',
         'ref' => 'LSX-2026-109',
-        'warehouse' => 'Kho Chai PET (KTP-01)',
+        'warehouse' => 'Kho thành phẩm 01 (KTP-01)',
         'creator' => 'Đặng Quản Đốc (Xưởng 1)',
         'time' => '2 giờ trước',
         'status' => 'Chờ QC kiểm định',
@@ -1821,7 +2022,7 @@ $recentTransactions = [
         'type' => 'Xuất nước ngọt phân phối',
         'type_badge' => 'success',
         'ref' => 'DH-NPP-2026-01',
-        'warehouse' => 'Kho Chờ phân phối (KTP-03)',
+        'warehouse' => 'Kho thành phẩm 03 (KTP-03)',
         'creator' => 'Đỗ Chuyên Viên (Sales)',
         'time' => '4 giờ trước',
         'status' => 'Đã xuất hàng',

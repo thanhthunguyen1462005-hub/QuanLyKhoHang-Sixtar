@@ -165,17 +165,17 @@ CREATE TABLE `warehouses` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT INTO `warehouses` (`id`, `code`, `name`, `type`, `capacity_m3`, `manager_id`, `location_description`, `status`) VALUES
-(1, 'KNL-01', 'Kho Đường tinh luyện & siro nền', 'RAW_MATERIAL', 2500.00, 3, 'Khu A - nguyên liệu đường, siro', 'ACTIVE'),
-(2, 'KNL-02', 'Kho Nước cốt & hương liệu đồ uống', 'RAW_MATERIAL', 1800.00, 3, 'Khu A - kho mát, kiểm soát nhiệt độ', 'ACTIVE'),
-(3, 'KNL-03', 'Kho CO₂ thực phẩm & phụ gia', 'RAW_MATERIAL', 800.00, 3, 'Khu an toàn bình khí và phụ gia', 'ACTIVE'),
-(4, 'KNL-04', 'Kho Chai PET, nắp chai & lon nhôm', 'RAW_MATERIAL', 3000.00, 3, 'Khu B - bao bì sơ cấp', 'ACTIVE'),
-(5, 'KNL-05', 'Kho Nhãn chai, màng co & thùng carton', 'RAW_MATERIAL', 2000.00, 3, 'Khu B - vật liệu đóng gói', 'ACTIVE'),
+(1, 'KNL-01', 'Kho nguyên liệu 01', 'RAW_MATERIAL', 2500.00, 3, 'Khu A - kho nguyên liệu 01', 'ACTIVE'),
+(2, 'KNL-02', 'Kho nguyên liệu 02', 'RAW_MATERIAL', 1800.00, 3, 'Khu A - kho nguyên liệu 02', 'ACTIVE'),
+(3, 'KNL-03', 'Kho nguyên liệu 03', 'RAW_MATERIAL', 800.00, 3, 'Khu vực kho nguyên liệu 03', 'ACTIVE'),
+(4, 'KNL-04', 'Kho nguyên liệu 04', 'RAW_MATERIAL', 3000.00, 3, 'Khu B - kho nguyên liệu 04', 'ACTIVE'),
+(5, 'KNL-05', 'Kho nguyên liệu 05', 'RAW_MATERIAL', 2000.00, 3, 'Khu B - kho nguyên liệu 05', 'ACTIVE'),
 (6, 'KTP-01', 'Kho thành phẩm 01', 'FINISHED_GOODS', 3500.00, 3, 'Khu vực kho thành phẩm 01', 'ACTIVE'),
 (7, 'KTP-02', 'Kho thành phẩm 02', 'FINISHED_GOODS', 4000.00, 3, 'Khu vực kho thành phẩm 02', 'ACTIVE'),
 (8, 'KTP-03', 'Kho thành phẩm 03', 'FINISHED_GOODS', 3000.00, 3, 'Khu vực kho thành phẩm 03', 'ACTIVE'),
 (9, 'KTP-04', 'Kho thành phẩm 04', 'FINISHED_GOODS', 900.00, 3, 'Khu vực kho thành phẩm 04', 'ACTIVE'),
 (10, 'KTP-05', 'Kho thành phẩm 05', 'FINISHED_GOODS', 2800.00, 3, 'Khu vực kho thành phẩm 05', 'ACTIVE'),
-(11, 'KHL-01', 'Kho Cách ly hàng lỗi & hàng trả về', 'DEFECTIVE_RETURN', 1500.00, 3, 'Khu cách ly chờ QA/QC xử lý', 'ACTIVE');
+(11, 'KHL-01', 'Kho cách ly hàng lỗi & hàng trả về', 'DEFECTIVE_RETURN', 1500.00, 3, 'Khu cách ly chờ QA/QC xử lý', 'ACTIVE');
 
 ALTER TABLE `users`
     ADD CONSTRAINT `fk_users_warehouse` FOREIGN KEY (`warehouse_id`) REFERENCES `warehouses`(`id`) ON DELETE SET NULL;
@@ -196,7 +196,7 @@ INSERT INTO `users` (`role_id`, `employee_code`, `account_code`, `username`, `pa
 (4, 'NV26040025', 'TK260025', 'ktp03', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 03', NULL, NULL, NULL, 8, 1),
 (4, 'NV26040026', 'TK260026', 'ktp04', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 04', NULL, NULL, NULL, 9, 1),
 (4, 'NV26040027', 'TK260027', 'ktp05', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 05', NULL, NULL, NULL, 10, 1),
-(4, 'NV26040028', 'TK260028', 'khl01', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho Cách ly hàng lỗi & hàng trả về', NULL, NULL, NULL, 11, 1);
+(4, 'NV26040028', 'TK260028', 'khl01', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho cách ly hàng lỗi & hàng trả về', NULL, NULL, NULL, 11, 1);
 
 CREATE TABLE `warehouse_zones` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -839,7 +839,7 @@ CREATE TABLE `stock_transfers` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `transfer_code` VARCHAR(50) NOT NULL UNIQUE,
     `from_warehouse_id` INT NOT NULL,
-    `to_warehouse_id` INT NOT NULL,
+    `to_warehouse_id` INT NULL,
     `created_by` INT NOT NULL,
     `approved_by` INT NULL,
     `defective_return_id` INT NULL,
@@ -847,6 +847,12 @@ CREATE TABLE `stock_transfers` (
     `transfer_date` DATETIME NULL,
     `notes` TEXT NULL,
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `requested_product_id` INT NULL,
+    `requested_quantity` DECIMAL(18,3) NULL,
+    `dispatched_by` INT NULL,
+    `received_by` INT NULL,
+    `received_at` DATETIME NULL,
+    `resolution_note` TEXT NULL,
     FOREIGN KEY (`from_warehouse_id`) REFERENCES `warehouses`(`id`),
     FOREIGN KEY (`to_warehouse_id`) REFERENCES `warehouses`(`id`),
     FOREIGN KEY (`created_by`) REFERENCES `users`(`id`),
@@ -859,8 +865,9 @@ CREATE TABLE `stock_transfer_items` (
     `product_id` INT NOT NULL,
     `lot_id` INT NOT NULL,
     `from_location_id` INT NOT NULL,
-    `to_location_id` INT NOT NULL,
+    `to_location_id` INT NULL,
     `quantity` DECIMAL(18,3) NOT NULL,
+    `received_quantity` DECIMAL(18,3) NULL,
     FOREIGN KEY (`transfer_id`) REFERENCES `stock_transfers`(`id`) ON DELETE CASCADE,
     FOREIGN KEY (`product_id`) REFERENCES `products`(`id`),
     FOREIGN KEY (`lot_id`) REFERENCES `product_lots`(`id`),

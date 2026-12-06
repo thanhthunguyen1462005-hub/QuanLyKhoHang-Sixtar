@@ -79,12 +79,12 @@ if (!$pdo instanceof PDO) {
             $passedInput = is_string($_POST['passed_quantity'] ?? null) || is_numeric($_POST['passed_quantity'] ?? null)
                 ? trim((string) $_POST['passed_quantity'])
                 : '';
-            if ($passedInput === '' || !preg_match('/^\d+(?:\.\d{1,3})?$/D', $passedInput)) {
+            if (!is_numeric($passedInput) || !is_finite((float) $passedInput) || (float) $passedInput < 0 || floor((float) $passedInput) !== (float) $passedInput) {
                 $errors[] = 'Số lượng đạt QC không hợp lệ.';
                 $passedQuantity = '';
                 $passed = 0.0;
             } else {
-                $passed = round((float) $passedInput, 3);
+                $passed = (float) $passedInput;
                 $passedQuantity = $passedInput;
                 if (!is_finite($passed) || $passed < 0 || $passed > $expected) {
                     $errors[] = 'Số lượng đạt QC phải từ 0 đến số lượng lô.';
@@ -310,7 +310,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <div class="row g-3">
                         <div class="col-md-4">
                             <label class="form-label" for="passedQuantity">Số lượng đạt</label>
-                            <input class="form-control" id="passedQuantity" name="passed_quantity" type="number" min="0" max="<?= wmsEsc($request['expected_quantity']) ?>" step="0.001" value="<?= wmsEsc($passedQuantity !== '' ? $passedQuantity : $request['expected_quantity']) ?>" required>
+                            <input class="form-control" id="passedQuantity" name="passed_quantity" type="number" min="0" max="<?= wmsEsc($request['expected_quantity']) ?>" step="1" value="<?= wmsEsc($passedQuantity !== '' ? $passedQuantity : $request['expected_quantity']) ?>" required>
                         </div>
                         <div class="col-md-8">
                             <label class="form-label" for="reason">Lý do nếu có số lượng không đạt</label>
@@ -367,7 +367,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td><?= $escape($row['qc_code']) ?></td><td><?= $escape($row['reference_code']) ?></td>
                         <td><?= $escape($row['inspection_date']) ?></td><td><?= $escape($row['fullname']) ?></td>
                         <td><?= $escape($row['result']) ?></td>
-                        <td><?= number_format((float) $row['passed_quantity'], 3, ',', '.') ?> / <?= number_format((float) $row['rejected_quantity'], 3, ',', '.') ?></td>
+                        <td><?= number_format((float) $row['passed_quantity'], 0, ',', '.') ?> / <?= number_format((float) $row['rejected_quantity'], 0, ',', '.') ?></td>
                         <td><?= $escape($row['defect_reason'] ?? '—') ?></td>
                     </tr>
                 <?php endforeach; ?>

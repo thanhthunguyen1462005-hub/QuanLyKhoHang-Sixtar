@@ -133,7 +133,7 @@ if ($pdo !== null && $pageError === '') {
                 (SELECT COUNT(*) FROM (
                     SELECT p.id
                     FROM products p
-                    LEFT JOIN inventory i ON i.product_id = p.id
+                    LEFT JOIN inventory i ON i.product_id = p.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> 'DEFECTIVE_RETURN' AND status = 'ACTIVE' AND is_audit_locked = 0) AND i.lot_id IN (SELECT id FROM product_lots WHERE qc_status = 'PASSED' AND expiry_date >= CURDATE())
                     WHERE p.status = 'ACTIVE'" . $productCondition('p.id') . "
                     GROUP BY p.id, p.min_stock
                     HAVING COALESCE(SUM(i.quantity - i.reserved_quantity), 0) < p.min_stock
@@ -315,7 +315,7 @@ if ($pdo !== null && $pageError === '') {
             "SELECT p.sku, p.name, p.unit, p.min_stock,
                     COALESCE(SUM(i.quantity - i.reserved_quantity), 0) AS available_quantity
              FROM products p
-             LEFT JOIN inventory i ON i.product_id = p.id
+             LEFT JOIN inventory i ON i.product_id = p.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> 'DEFECTIVE_RETURN' AND status = 'ACTIVE' AND is_audit_locked = 0) AND i.lot_id IN (SELECT id FROM product_lots WHERE qc_status = 'PASSED' AND expiry_date >= CURDATE())
              WHERE p.status = 'ACTIVE'" . $productCondition('p.id') . "
              GROUP BY p.id, p.sku, p.name, p.unit, p.min_stock
              HAVING available_quantity < p.min_stock
@@ -792,8 +792,8 @@ include __DIR__ . '/../../includes/navbar.php';
                             <tr>
                                 <td><strong><?= htmlspecialchars($movement['sku'], ENT_QUOTES, 'UTF-8') ?></strong></td>
                                 <td><?= htmlspecialchars($movement['name'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td class="text-end"><?= number_format((float) $movement['received_quantity'], 3, ',', '.') ?> <?= htmlspecialchars($movement['unit'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td class="text-end"><?= number_format((float) $movement['issued_quantity'], 3, ',', '.') ?> <?= htmlspecialchars($movement['unit'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="text-end"><?= number_format((float) $movement['received_quantity'], 0, ',', '.') ?> <?= htmlspecialchars($movement['unit'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="text-end"><?= number_format((float) $movement['issued_quantity'], 0, ',', '.') ?> <?= htmlspecialchars($movement['unit'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td class="text-end"><?= formatCurrency((float) $movement['received_value']) ?></td>
                                 <td class="text-end"><?= formatCurrency((float) $movement['issued_cost_value']) ?></td>
                             </tr>
@@ -818,9 +818,9 @@ include __DIR__ . '/../../includes/navbar.php';
                             <td><span class="badge text-bg-light border"><?= htmlspecialchars($entry['movement_type'], ENT_QUOTES, 'UTF-8') ?></span></td>
                             <td><?= htmlspecialchars($entry['warehouse_code'] . ' / ' . $entry['location_code'], ENT_QUOTES, 'UTF-8') ?></td>
                             <td><strong><?= htmlspecialchars($entry['sku'], ENT_QUOTES, 'UTF-8') ?></strong><div class="small text-muted"><?= htmlspecialchars($entry['lot_number'], ENT_QUOTES, 'UTF-8') ?></div></td>
-                            <td class="text-end"><?= number_format((float) $entry['quantity_before'], 3, ',', '.') ?></td>
-                            <td class="text-end <?= (float) $entry['quantity_delta'] < 0 ? 'text-danger' : 'text-success' ?>"><?= (float) $entry['quantity_delta'] > 0 ? '+' : '' ?><?= number_format((float) $entry['quantity_delta'], 3, ',', '.') ?> <?= htmlspecialchars($entry['unit'], ENT_QUOTES, 'UTF-8') ?></td>
-                            <td class="text-end"><?= number_format((float) $entry['quantity_after'], 3, ',', '.') ?></td>
+                            <td class="text-end"><?= number_format((float) $entry['quantity_before'], 0, ',', '.') ?></td>
+                            <td class="text-end <?= (float) $entry['quantity_delta'] < 0 ? 'text-danger' : 'text-success' ?>"><?= (float) $entry['quantity_delta'] > 0 ? '+' : '' ?><?= number_format((float) $entry['quantity_delta'], 0, ',', '.') ?> <?= htmlspecialchars($entry['unit'], ENT_QUOTES, 'UTF-8') ?></td>
+                            <td class="text-end"><?= number_format((float) $entry['quantity_after'], 0, ',', '.') ?></td>
                             <td><?= htmlspecialchars($entry['reference_code'] . ' (' . $entry['reference_type'] . ')', ENT_QUOTES, 'UTF-8') ?></td>
                             <td><?= htmlspecialchars($entry['actor'] ?? '—', ENT_QUOTES, 'UTF-8') ?></td>
                         </tr>
@@ -840,7 +840,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <thead><tr><th>SKU</th><th>Mặt hàng</th><th class="text-end">Khả dụng</th><th class="text-end">Tối thiểu</th></tr></thead>
                             <tbody>
                                 <?php foreach ($report['low_stock'] as $item): ?>
-                                    <tr><td><?= htmlspecialchars($item['sku'], ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end text-danger fw-semibold"><?= number_format((float) $item['available_quantity'], 3, ',', '.') ?> <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end"><?= number_format((int) $item['min_stock']) ?></td></tr>
+                                    <tr><td><?= htmlspecialchars($item['sku'], ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end text-danger fw-semibold"><?= number_format((float) $item['available_quantity'], 0, ',', '.') ?> <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end"><?= number_format((int) $item['min_stock']) ?></td></tr>
                                 <?php endforeach; ?>
                                 <?php if ($report['low_stock'] === []): ?><tr><td colspan="4" class="text-center text-success">Không có SKU dưới mức tồn tối thiểu.</td></tr><?php endif; ?>
                             </tbody>
@@ -856,7 +856,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <thead><tr><th>SKU / Số lô</th><th class="text-end">Tồn</th><th>Hạn dùng</th><th class="text-end">Còn ngày</th></tr></thead>
                             <tbody>
                                 <?php foreach ($report['expiring'] as $lot): ?>
-                                    <tr><td><strong><?= htmlspecialchars($lot['sku'], ENT_QUOTES, 'UTF-8') ?></strong><div class="small text-muted"><?= htmlspecialchars($lot['lot_number'], ENT_QUOTES, 'UTF-8') ?></div></td><td class="text-end"><?= number_format((float) $lot['quantity'], 3, ',', '.') ?> <?= htmlspecialchars($lot['unit'], ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars(date('d/m/Y', strtotime($lot['expiry_date'])), ENT_QUOTES, 'UTF-8') ?></td><td class="text-end text-warning fw-semibold"><?= number_format((int) $lot['days_remaining']) ?></td></tr>
+                                    <tr><td><strong><?= htmlspecialchars($lot['sku'], ENT_QUOTES, 'UTF-8') ?></strong><div class="small text-muted"><?= htmlspecialchars($lot['lot_number'], ENT_QUOTES, 'UTF-8') ?></div></td><td class="text-end"><?= number_format((float) $lot['quantity'], 0, ',', '.') ?> <?= htmlspecialchars($lot['unit'], ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars(date('d/m/Y', strtotime($lot['expiry_date'])), ENT_QUOTES, 'UTF-8') ?></td><td class="text-end text-warning fw-semibold"><?= number_format((int) $lot['days_remaining']) ?></td></tr>
                                 <?php endforeach; ?>
                                 <?php if ($report['expiring'] === []): ?><tr><td colspan="4" class="text-center text-success">Không có lô sắp hết hạn trong 60 ngày.</td></tr><?php endif; ?>
                             </tbody>
@@ -875,7 +875,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <?php foreach ($report['overdue'] as $lot): ?>
                             <tr>
                                 <td><strong><?= htmlspecialchars($lot['sku'], ENT_QUOTES, 'UTF-8') ?></strong><div class="small text-muted"><?= htmlspecialchars($lot['lot_number'], ENT_QUOTES, 'UTF-8') ?></div></td>
-                                <td class="text-end"><?= number_format((float) $lot['quantity'], 3, ',', '.') ?> <?= htmlspecialchars($lot['unit'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="text-end"><?= number_format((float) $lot['quantity'], 0, ',', '.') ?> <?= htmlspecialchars($lot['unit'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars(date('d/m/Y', strtotime($lot['expiry_date'])), ENT_QUOTES, 'UTF-8') ?></td>
                                 <td class="text-end text-danger fw-semibold"><?= number_format((int) $lot['days_overdue']) ?> ngày</td>
                             </tr>
@@ -895,7 +895,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <thead><tr><th>SKU</th><th>Mặt hàng</th><th class="text-end">Tồn hiện tại</th><th class="text-end">Giá trị tồn</th></tr></thead>
                     <tbody>
                         <?php foreach ($report['top_products'] as $item): ?>
-                            <tr><td><?= htmlspecialchars($item['sku'], ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end"><?= number_format((float) $item['quantity'], 3, ',', '.') ?> <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end fw-semibold"><?= formatCurrency((float) $item['stock_value']) ?></td></tr>
+                            <tr><td><?= htmlspecialchars($item['sku'], ENT_QUOTES, 'UTF-8') ?></td><td><?= htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end"><?= number_format((float) $item['quantity'], 0, ',', '.') ?> <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?></td><td class="text-end fw-semibold"><?= formatCurrency((float) $item['stock_value']) ?></td></tr>
                         <?php endforeach; ?>
                         <?php if ($report['top_products'] === []): ?><tr><td colspan="4" class="text-center text-muted">Chưa có tồn kho để thống kê.</td></tr><?php endif; ?>
                     </tbody>

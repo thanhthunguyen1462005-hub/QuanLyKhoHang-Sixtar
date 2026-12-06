@@ -303,8 +303,8 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td><?= wmsEsc($order['customer_name']) ?></td>
                     <td><?= wmsEsc(formatDate($order['order_date'])) ?><div class="small text-muted"><?= wmsEsc(formatDate($order['delivery_date'])) ?></div></td>
                     <td><?= wmsEsc($order['shipped_qty']) ?> / <?= wmsEsc($order['ordered_qty']) ?>
-                        <?php if ($order['status'] === 'APPROVED' && (float) $order['reserved_qty'] > 0): ?><div class="small text-muted">Đã giữ: <?= wmsEsc(number_format((float) $order['reserved_qty'], 3, ',', '.')) ?></div><?php endif; ?>
-                        <?php if ($order['status'] === 'APPROVED' && (float) $order['planned_production_qty'] > 0): ?><div class="small text-primary">Đang sản xuất: <?= wmsEsc(number_format((float) $order['planned_production_qty'], 3, ',', '.')) ?></div><?php endif; ?>
+                        <?php if ($order['status'] === 'APPROVED' && (float) $order['reserved_qty'] > 0): ?><div class="small text-muted">Đã giữ: <?= wmsEsc(number_format((float) $order['reserved_qty'], 0, ',', '.')) ?></div><?php endif; ?>
+                        <?php if ($order['status'] === 'APPROVED' && (float) $order['planned_production_qty'] > 0): ?><div class="small text-primary">Đang sản xuất: <?= wmsEsc(number_format((float) $order['planned_production_qty'], 0, ',', '.')) ?></div><?php endif; ?>
                     </td>
                     <td><?= wmsEsc(formatCurrency($order['total_amount'])) ?></td><td><?= wmsEsc($order['warehouse_code'] ?? '—') ?></td>
                     <td><?= wmsEsc($order['creator']) ?></td>
