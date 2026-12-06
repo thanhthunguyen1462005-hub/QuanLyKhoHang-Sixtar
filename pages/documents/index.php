@@ -46,7 +46,7 @@ if ($pdo instanceof PDO) {
     try {
         $addDocuments($pdo->query(
             'SELECT po.po_code AS code, po.status, po.created_at AS doc_date,
-                    CONCAT(s.name, " · ", FORMAT(po.total_amount, 0), " ₫") AS detail,
+                    CONCAT(s.name, \' · \', FORMAT(po.total_amount, 0), \' ₫\') AS detail,
                     po.po_code AS reference
              FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
              ORDER BY po.created_at DESC LIMIT 100'
@@ -54,7 +54,7 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT so.order_code AS code, so.status, so.created_at AS doc_date,
-                    CONCAT(c.name, " · ", FORMAT(so.total_amount, 0), " ₫") AS detail,
+                    CONCAT(c.name, \' · \', FORMAT(so.total_amount, 0), \' ₫\') AS detail,
                     so.order_code AS reference
              FROM sales_orders so JOIN customers c ON c.id = so.customer_id
              ORDER BY so.created_at DESC LIMIT 100'
@@ -62,7 +62,7 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT mr.request_code AS code, mr.status, mr.created_at AS doc_date,
-                    CONCAT(COALESCE(w.workshop_name, "Chưa chỉ định xưởng"), " · ", mr.priority) AS detail,
+                    CONCAT(COALESCE(w.workshop_name, \'Chưa chỉ định xưởng\'), \' · \', mr.priority) AS detail,
                     pp.plan_code AS reference
              FROM material_requests mr
              JOIN production_plans pp ON pp.id = mr.production_plan_id
@@ -72,7 +72,7 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT r.receipt_code AS code, r.status, COALESCE(r.receipt_date, r.created_at) AS doc_date,
-                    CONCAT(r.receipt_type, " · ", w.code) AS detail, r.reference_doc AS reference,
+                    CONCAT(r.receipt_type, \' · \', w.code) AS detail, r.reference_doc AS reference,
                     r.receipt_type AS source_type
              FROM stock_receipts r JOIN warehouses w ON w.id = r.warehouse_id
              ORDER BY r.created_at DESC LIMIT 100'
@@ -85,7 +85,7 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT i.issue_code AS code, i.status, COALESCE(i.issue_date, i.created_at) AS doc_date,
-                    CONCAT(i.issue_type, " · ", w.code) AS detail, i.reference_doc AS reference,
+                    CONCAT(i.issue_type, \' · \', w.code) AS detail, i.reference_doc AS reference,
                     i.issue_type AS source_type
              FROM stock_issues i JOIN warehouses w ON w.id = i.warehouse_id
              ORDER BY i.created_at DESC LIMIT 100'
@@ -95,7 +95,7 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT t.transfer_code AS code, t.status, COALESCE(t.transfer_date, t.created_at) AS doc_date,
-                    CONCAT(sw.code, " → ", dw.code) AS detail, sw.code AS reference
+                    CONCAT(sw.code, \' → \', dw.code) AS detail, sw.code AS reference
              FROM stock_transfers t
              JOIN warehouses sw ON sw.id = t.from_warehouse_id
              JOIN warehouses dw ON dw.id = t.to_warehouse_id
@@ -104,7 +104,7 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT d.record_code AS code, d.status, d.created_at AS doc_date,
-                    CONCAT(d.source_type, " · ", p.sku, " × ", d.quantity) AS detail,
+                    CONCAT(d.source_type, \' · \', p.sku, \' × \', d.quantity) AS detail,
                     COALESCE(d.reference_doc, d.record_code) AS reference
              FROM defective_returns d JOIN products p ON p.id = d.product_id
              ORDER BY d.created_at DESC LIMIT 100'
@@ -112,21 +112,21 @@ if ($pdo instanceof PDO) {
 
         $addDocuments($pdo->query(
             'SELECT q.qc_code AS code, q.approval_status AS status, q.inspection_date AS doc_date,
-                    CONCAT(q.inspection_type, " · ", q.result) AS detail, q.reference_code AS reference
+                    CONCAT(q.inspection_type, \' · \', q.result) AS detail, q.reference_code AS reference
              FROM qc_inspections q ORDER BY q.inspection_date DESC LIMIT 100'
         )->fetchAll(), 'QC', $types['QC'], BASE_URL . '/pages/qaqc/');
 
         $addDocuments($pdo->query(
             'SELECT a.audit_code AS code, a.status, a.created_at AS doc_date,
-                    CONCAT(a.title, " · ", w.code) AS detail, w.code AS reference
+                    CONCAT(a.title, \' · \', w.code) AS detail, w.code AS reference
              FROM inventory_audits a JOIN warehouses w ON w.id = a.warehouse_id
              ORDER BY a.created_at DESC LIMIT 100'
         )->fetchAll(), 'AUDIT', $types['AUDIT'], BASE_URL . '/pages/audits/');
 
         $addDocuments($pdo->query(
             'SELECT CAST(al.id AS CHAR) AS code, al.action AS status, al.created_at AS doc_date,
-                    CONCAT(al.module, " · ", COALESCE(al.details, "")) AS detail,
-                    COALESCE(al.record_id, "") AS reference
+                    CONCAT(al.module, \' · \', COALESCE(al.details, \'\')) AS detail,
+                    COALESCE(al.record_id, \'\') AS reference
              FROM audit_logs al ORDER BY al.created_at DESC LIMIT 100'
         )->fetchAll(), 'AUDIT_LOG', $types['AUDIT_LOG'], BASE_URL . '/pages/audit_logs/');
 

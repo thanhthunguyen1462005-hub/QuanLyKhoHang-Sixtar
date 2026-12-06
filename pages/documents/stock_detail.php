@@ -143,7 +143,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="card border-0 shadow-sm">
         <div class="card-header bg-white fw-bold">Chi tiết hàng hóa</div>
         <div class="table-responsive">
-            <table class="table table-hover align-middle mb-0">
+            <table class="table table-hover align-middle mb-0" data-paginate="false">
                 <thead class="table-light">
                     <tr>
                         <th>SKU</th><th>Hàng hóa</th><th>Số lô</th><th>Vị trí</th>

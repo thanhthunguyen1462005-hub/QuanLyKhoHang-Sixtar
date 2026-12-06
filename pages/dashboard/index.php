@@ -335,7 +335,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <a href="<?= BASE_URL ?>/pages/audit_logs/" class="small text-decoration-none">Xem toàn bộ &rarr;</a>
                         </div>
                         <div class="table-responsive">
-                            <table class="table table-hover align-middle mb-0">
+                            <table class="table table-hover align-middle mb-0" data-paginate="false">
                                 <thead><tr><th>Thời gian</th><th>Người thực hiện</th><th>Thao tác</th><th>Phân hệ</th><th>Chi tiết</th></tr></thead>
                                 <tbody>
                                     <?php foreach ($executiveDashboard['recent_logs'] as $log): ?>
@@ -654,7 +654,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <a href="<?= BASE_URL ?>/pages/inventory/" class="btn btn-sm btn-link text-decoration-none">Tra cứu tồn kho &rarr;</a>
                 </div>
                 <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
+                    <table class="table table-hover align-middle mb-0" data-paginate="false">
                         <thead>
                             <tr>
                                 <th>Mã Phiếu</th>
@@ -712,9 +712,9 @@ include __DIR__ . '/../../includes/navbar.php';
                         Dữ liệu biến động xuất nhập tồn 7 ngày gần nhất
                     </div>
                 </div>
-                <?php endif; ?>
             </div>
         </div>
+        <?php endif; ?>
     </div>
 </div>
 

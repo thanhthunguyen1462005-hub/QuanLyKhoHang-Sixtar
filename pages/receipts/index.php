@@ -472,7 +472,7 @@ if ($pdo !== null) {
             'SELECT r.id, r.receipt_code, r.reference_doc, r.status, r.created_at,
                     r.receipt_type, w.code AS warehouse_code, cu.fullname AS creator,
                     au.fullname AS approver, q.qc_code,
-                    GROUP_CONCAT(CONCAT(p.sku, " / ", l.lot_number, " × ", ri.quantity) ORDER BY ri.id SEPARATOR "; ") AS item_summary
+                    GROUP_CONCAT(CONCAT(p.sku, \' / \', l.lot_number, \' × \', ri.quantity) ORDER BY ri.id SEPARATOR \'; \') AS item_summary
              FROM stock_receipts r
              JOIN warehouses w ON w.id = r.warehouse_id
              JOIN users cu ON cu.id = r.created_by

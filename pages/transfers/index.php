@@ -329,7 +329,7 @@ if ($pdo !== null) {
             'SELECT t.id, t.transfer_code, t.status, t.notes, t.created_at,
                     fw.code AS from_code, tw.code AS to_code, cu.fullname AS creator,
                     au.fullname AS approver,
-                    GROUP_CONCAT(CONCAT(p.sku, " / ", l.lot_number, " × ", ti.quantity) ORDER BY ti.id SEPARATOR "; ") AS item_summary
+                    GROUP_CONCAT(CONCAT(p.sku, \' / \', l.lot_number, \' × \', ti.quantity) ORDER BY ti.id SEPARATOR \'; \') AS item_summary
              FROM stock_transfers t
              JOIN warehouses fw ON fw.id = t.from_warehouse_id
              JOIN warehouses tw ON tw.id = t.to_warehouse_id

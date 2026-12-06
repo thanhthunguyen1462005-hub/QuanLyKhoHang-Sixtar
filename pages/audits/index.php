@@ -1797,7 +1797,7 @@ if ($pdo === null) {
              LEFT JOIN warehouse_locations wl
                 ON wl.id = ai.location_id
              ORDER BY CASE
-                        WHEN a.status = "WAITING_DIRECTOR"
+                        WHEN a.status = \'WAITING_DIRECTOR\'
                         THEN 0 ELSE 1
                       END,
                       a.audit_date DESC,
@@ -2097,9 +2097,9 @@ $batchStatusLabels = [
                                     </td>
 
                                     <td>
-                                        <?= htmlspecialchars($batch['start_date'], ENT_QUOTES, 'UTF-8') ?>
+                                        <?= htmlspecialchars((string) ($batch['start_date'] ?? '—'), ENT_QUOTES, 'UTF-8') ?>
                                         –
-                                        <?= htmlspecialchars($batch['end_date'], ENT_QUOTES, 'UTF-8') ?>
+                                        <?= htmlspecialchars((string) ($batch['end_date'] ?? '—'), ENT_QUOTES, 'UTF-8') ?>
                                     </td>
 
                                     <td>

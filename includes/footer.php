@@ -25,7 +25,8 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
 <!-- Custom Main JS -->
-<script src="<?= BASE_URL ?>/assets/js/main.js"></script>
+<script src="<?= BASE_URL ?>/assets/js/main.js?v=<?= @filemtime(__DIR__ . '/../assets/js/main.js') ?: APP_VERSION ?>"></script>
+<script src="<?= BASE_URL ?>/assets/js/table-pagination.js?v=<?= @filemtime(__DIR__ . '/../assets/js/table-pagination.js') ?: APP_VERSION ?>"></script>
 
 </body>
 </html>

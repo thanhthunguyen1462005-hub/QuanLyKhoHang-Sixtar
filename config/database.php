@@ -81,6 +81,14 @@ class Database {
                 }
 
                 self::$instance = new PDO($dsn, DB_USER, DB_PASS, $options);
+                // Chuẩn hóa sql_mode phiên làm việc để tương thích giữa MySQL 8 cloud (Aiven bật ANSI_QUOTES/ONLY_FULL_GROUP_BY) và XAMPP MariaDB
+                try {
+                    self::$instance->exec(
+                        "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'"
+                    );
+                } catch (PDOException $modeEx) {
+                    error_log("Database sql_mode setup skipped: " . $modeEx->getMessage());
+                }
             } catch (PDOException $e) {
                 // Ghi nhận lỗi nhưng không crash nếu nhóm chưa kịp import DB
                 error_log("Database connection failed: " . $e->getMessage());
