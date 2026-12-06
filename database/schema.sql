@@ -110,6 +110,7 @@ CREATE TABLE `users` (
     `email` VARCHAR(100) NULL,
     `phone` VARCHAR(20) NULL,
     `workshop_id` INT NULL,
+    `warehouse_id` INT NULL,
     `is_active` TINYINT(1) DEFAULT 1,
     `last_login` DATETIME NULL,
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -174,6 +175,27 @@ INSERT INTO `warehouses` (`id`, `code`, `name`, `type`, `capacity_m3`, `manager_
 (9, 'KTP-04', 'Kho thành phẩm 04', 'FINISHED_GOODS', 900.00, 3, 'Khu vực kho thành phẩm 04', 'ACTIVE'),
 (10, 'KTP-05', 'Kho thành phẩm 05', 'FINISHED_GOODS', 2800.00, 3, 'Khu vực kho thành phẩm 05', 'ACTIVE'),
 (11, 'KHL-01', 'Kho Cách ly hàng lỗi & hàng trả về', 'DEFECTIVE_RETURN', 1500.00, 3, 'Khu cách ly chờ QA/QC xử lý', 'ACTIVE');
+
+ALTER TABLE `users`
+    ADD CONSTRAINT `fk_users_warehouse` FOREIGN KEY (`warehouse_id`) REFERENCES `warehouses`(`id`) ON DELETE SET NULL;
+
+-- Bổ sung tài khoản Quản đốc phân xưởng (PX02-PX05) và Nhân viên thủ kho theo từng kho (mật khẩu: 123456)
+INSERT INTO `users` (`role_id`, `employee_code`, `account_code`, `username`, `password`, `fullname`, `email`, `phone`, `workshop_id`, `warehouse_id`, `is_active`) VALUES
+(7, 'NV26070011', 'TK260011', 'xuong2', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Quản đốc phân xưởng 2', NULL, NULL, 2, NULL, 1),
+(7, 'NV26070012', 'TK260012', 'xuong3', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Quản đốc phân xưởng 3', NULL, NULL, 3, NULL, 1),
+(7, 'NV26070013', 'TK260013', 'xuong4', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Quản đốc phân xưởng 4', NULL, NULL, 4, NULL, 1),
+(7, 'NV26070014', 'TK260014', 'xuong5', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Quản đốc phân xưởng 5', NULL, NULL, 5, NULL, 1),
+(4, 'NV26040018', 'TK260018', 'knl01', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho nguyên liệu 01', NULL, NULL, NULL, 1, 1),
+(4, 'NV26040019', 'TK260019', 'knl02', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho nguyên liệu 02', NULL, NULL, NULL, 2, 1),
+(4, 'NV26040020', 'TK260020', 'knl03', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho nguyên liệu 03', NULL, NULL, NULL, 3, 1),
+(4, 'NV26040021', 'TK260021', 'knl04', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho nguyên liệu 04', NULL, NULL, NULL, 4, 1),
+(4, 'NV26040022', 'TK260022', 'knl05', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho nguyên liệu 05', NULL, NULL, NULL, 5, 1),
+(4, 'NV26040023', 'TK260023', 'ktp01', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 01', NULL, NULL, NULL, 6, 1),
+(4, 'NV26040024', 'TK260024', 'ktp02', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 02', NULL, NULL, NULL, 7, 1),
+(4, 'NV26040025', 'TK260025', 'ktp03', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 03', NULL, NULL, NULL, 8, 1),
+(4, 'NV26040026', 'TK260026', 'ktp04', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 04', NULL, NULL, NULL, 9, 1),
+(4, 'NV26040027', 'TK260027', 'ktp05', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho thành phẩm 05', NULL, NULL, NULL, 10, 1),
+(4, 'NV26040028', 'TK260028', 'khl01', '$2y$10$lsHP/zsTkiYvxVFMHI.fF.zQ4.DLQpSisOsSChidNG9SavRVhsmUi', 'Nhân viên Kho Cách ly hàng lỗi & hàng trả về', NULL, NULL, NULL, 11, 1);
 
 CREATE TABLE `warehouse_zones` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
