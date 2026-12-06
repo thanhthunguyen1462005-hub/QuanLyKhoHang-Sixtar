@@ -6,7 +6,8 @@ require_once __DIR__ . '/../../includes/wms_helpers.php';
 requirePageAccess('production_output');
 
 $pdo = Database::getConnection();
-$canReport = hasRole(ROLE_WORKSHOP);
+$workshopId = (int) (currentUser()['workshop_id'] ?? 0);
+$canReport = hasRole(ROLE_WORKSHOP) && $workshopId > 0;
 $flash = null;
 $flashType = null;
 
@@ -23,7 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('Không kết nối được cơ sở dữ liệu.');
         }
         if (!$canReport) {
-            throw new DomainException('Chỉ Xưởng sản xuất hoặc Quản lý kho được báo cáo thành phẩm.');
+            throw new DomainException('Chỉ tài khoản Xưởng sản xuất đã được chỉ định phân xưởng mới được báo cáo thành phẩm.');
         }
         if (!isValidCsrfToken($_POST['csrf_token'] ?? null)) {
             throw new DomainException('Phiên làm việc không hợp lệ. Hãy tải lại trang.');
@@ -43,13 +44,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $pdo->beginTransaction();
         $planQuery = $pdo->prepare(
-            "SELECT id, plan_code, product_id, planned_quantity, completed_quantity, status, order_code
+            "SELECT id, plan_code, product_id, planned_quantity, completed_quantity, status, order_code, workshop_id
              FROM production_plans WHERE id = :id FOR UPDATE"
         );
         $planQuery->execute(['id' => $planId]);
         $plan = $planQuery->fetch();
         if ($plan === false || !in_array($plan['status'], ['PLANNED', 'IN_PROGRESS'], true)) {
             throw new DomainException('Kế hoạch không tồn tại hoặc không còn nhận báo cáo thành phẩm.');
+        }
+
+        if ((int) $plan['workshop_id'] !== $workshopId) {
+            throw new DomainException('Kế hoạch không thuộc phân xưởng của bạn.');
         }
 
         $productQuery = $pdo->prepare(
@@ -185,7 +190,7 @@ try {
     if (!$pdo instanceof PDO) {
         throw new RuntimeException('Không kết nối được cơ sở dữ liệu.');
     }
-    $plans = $pdo->query(
+    $plansQuery = $pdo->prepare(
         "SELECT pp.id, pp.plan_code, pp.order_code, pp.product_id, p.sku, p.name AS product_name, p.unit,
                 pp.planned_quantity, pp.completed_quantity,
                 COALESCE(open_requests.quantity, 0) AS open_quantity,
@@ -201,11 +206,14 @@ try {
              WHERE status IN ('WAITING_QC', 'PENDING_APPROVAL', 'WAITING_RECEIPT', 'RECEIPT_CREATED')
              GROUP BY production_plan_id
          ) open_requests ON open_requests.production_plan_id = pp.id
-         WHERE pp.status IN ('PLANNED', 'IN_PROGRESS')
+         WHERE pp.workshop_id = :workshop_id
+           AND pp.status IN ('PLANNED', 'IN_PROGRESS')
            AND pp.planned_quantity - pp.completed_quantity - COALESCE(open_requests.quantity, 0) > 0
          ORDER BY pp.id DESC"
-    )->fetchAll();
-    $requests = $pdo->query(
+    );
+    $plansQuery->execute(['workshop_id' => $workshopId]);
+    $plans = $plansQuery->fetchAll();
+    $requestsQuery = $pdo->prepare(
         "SELECT r.request_code, r.status, r.requested_quantity, r.created_at,
                 pp.plan_code, pp.order_code, p.sku, p.name AS product_name, l.lot_number,
                 q.qc_code
@@ -214,8 +222,11 @@ try {
          JOIN products p ON p.id = r.product_id
          JOIN product_lots l ON l.id = r.lot_id
          LEFT JOIN qc_inspections q ON q.id = r.qc_inspection_id
+         WHERE pp.workshop_id = :workshop_id
          ORDER BY r.id DESC LIMIT 50"
-    )->fetchAll();
+    );
+    $requestsQuery->execute(['workshop_id' => $workshopId]);
+    $requests = $requestsQuery->fetchAll();
 } catch (Throwable $e) {
     error_log('[PRODUCTION_OUTPUT_LIST] ' . $e->getMessage());
     $pageError = 'Không tải được dữ liệu kế hoạch hoặc yêu cầu nhập thành phẩm. Hãy kiểm tra migration WMS.';
@@ -237,6 +248,10 @@ include __DIR__ . '/../../includes/navbar.php';
     <?php if ($flash !== null): ?><div class="alert alert-<?= wmsEsc($flashType) ?>"><?= wmsEsc($flash) ?></div><?php endif; ?>
     <?php if ($pageError): ?><div class="alert alert-danger"><?= wmsEsc($pageError) ?></div><?php endif; ?>
     <div class="alert alert-info">Chỉ báo cáo sau khi yêu cầu nguyên liệu của kế hoạch đã được cấp phát đầy đủ. Lượng thành phẩm được giới hạn theo sản lượng kế hoạch còn lại.</div>
+
+    <?php if (!$canReport): ?>
+        <div class="alert alert-warning">Tài khoản chưa được chỉ định phân xưởng. Vui lòng liên hệ quản trị viên.</div>
+    <?php endif; ?>
 
     <?php if ($canReport): ?>
     <div class="card border-0 shadow-sm mb-4">

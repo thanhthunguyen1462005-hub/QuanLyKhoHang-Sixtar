@@ -918,7 +918,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ) {
 
                     $salesOrderQuery = $pdo->prepare(
-                        "SELECT id, order_code, status
+                        "SELECT id, order_code, status, approved_warehouse_id
                          FROM sales_orders
                          WHERE order_code = :code
                          FOR UPDATE"
@@ -936,6 +936,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ) {
                         throw new DomainException(
                             'Đơn hàng bán không còn ở trạng thái đã duyệt.'
+                        );
+                    }
+
+                    if (
+                        $salesOrder['approved_warehouse_id'] === null
+                        || (int) $salesOrder['approved_warehouse_id']
+                            !== (int) $issue['warehouse_id']
+                        || $warehouse['type'] !== 'FINISHED_GOODS'
+                    ) {
+                        throw new DomainException(
+                            'Phiếu xuất không đúng kho thành phẩm đã được chỉ định trên đơn hàng.'
                         );
                     }
 
@@ -1006,7 +1017,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                            AND si.id <> :issue_id"
                     );
 
+                    $finishedLotCheck = $pdo->prepare(
+                        "SELECT id FROM product_lots
+                         WHERE id = :lot_id
+                           AND product_id = :product_id
+                           AND qc_status = 'PASSED'
+                           AND expiry_date >= CURDATE()
+                         FOR UPDATE"
+                    );
+
                     foreach ($items as $itemIndex => $item) {
+
+                        $finishedLotCheck->execute([
+                            'lot_id' => $item['lot_id'],
+                            'product_id' => $item['product_id'],
+                        ]);
+
+                        if (!$finishedLotCheck->fetchColumn()) {
+                            throw new DomainException(
+                                'Lô thành phẩm đã hết hạn, không đạt QC hoặc không đúng mặt hàng. Không thể duyệt phiếu xuất.'
+                            );
+                        }
 
                         if ($item['sales_order_reservation_id'] === null) {
 
@@ -1707,7 +1738,15 @@ if ($pdo !== null) {
                  JOIN warehouses w
                     ON w.id = so.approved_warehouse_id
                  WHERE so.status = 'APPROVED'
-                   AND w.type = 'FINISHED_GOODS'"
+                   AND w.type = 'FINISHED_GOODS'
+                   AND w.status = 'ACTIVE'
+                   AND w.is_audit_locked = 0
+                   AND EXISTS (
+                       SELECT 1
+                       FROM sales_order_items remaining_item
+                       WHERE remaining_item.sales_order_id = so.id
+                         AND remaining_item.ordered_qty > remaining_item.shipped_qty
+                   )"
                 . $warehouseScope .
                 " ORDER BY so.created_at, so.id"
             );

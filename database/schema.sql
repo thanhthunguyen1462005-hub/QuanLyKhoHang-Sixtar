@@ -93,11 +93,11 @@ CREATE TABLE `workshops` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT INTO `workshops` (`id`, `workshop_code`, `workshop_name`, `location`, `contact_phone`, `status`) VALUES
-(1, 'PX01', 'Phân xưởng 1 - Pha chế Siro & Nước cốt', 'Khu sản xuất trung tâm - Tầng 1', '0283888101', 'ACTIVE'),
-(2, 'PX02', 'Phân xưởng 2 - Chiết rót chai PET', 'Khu dây chuyền PET - Line A', '0283888102', 'ACTIVE'),
-(3, 'PX03', 'Phân xưởng 3 - Chiết rót lon nhôm', 'Khu dây chuyền Lon - Line B', '0283888103', 'ACTIVE'),
-(4, 'PX04', 'Phân xưởng 4 - Đóng gói & Dán nhãn', 'Khu đóng gói tự động', '0283888104', 'ACTIVE'),
-(5, 'PX05', 'Phân xưởng 5 - Khắc phục & Tái đóng gói', 'Khu xử lý kỹ thuật xưởng', '0283888105', 'ACTIVE');
+(1, 'PX01', 'Phân xưởng 1', 'Khu sản xuất trung tâm - Tầng 1', '0283888101', 'ACTIVE'),
+(2, 'PX02', 'Phân xưởng 2', 'Khu dây chuyền PET - Line A', '0283888102', 'ACTIVE'),
+(3, 'PX03', 'Phân xưởng 3', 'Khu dây chuyền Lon - Line B', '0283888103', 'ACTIVE'),
+(4, 'PX04', 'Phân xưởng 4', 'Khu đóng gói tự động', '0283888104', 'ACTIVE'),
+(5, 'PX05', 'Phân xưởng 5', 'Khu xử lý kỹ thuật xưởng', '0283888105', 'ACTIVE');
 
 CREATE TABLE `users` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,

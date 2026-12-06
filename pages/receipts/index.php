@@ -271,6 +271,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $itemsQuery = $pdo->prepare(
                 'SELECT ri.id, ri.product_id, ri.lot_id, ri.location_id, ri.quantity,
                         ri.unit_price, p.type AS product_type, l.qc_status,
+                        l.product_id AS lot_product_id, l.expiry_date,
                         wl.warehouse_id AS location_warehouse_id, wl.status AS location_status
                  FROM stock_receipt_items ri
                  JOIN products p ON p.id = ri.product_id
@@ -288,10 +289,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($items as $item) {
                 if (
                     $item['product_type'] !== $expectedType || $item['qc_status'] !== 'PASSED'
+                    || (int) $item['lot_product_id'] !== (int) $item['product_id']
+                    || $item['expiry_date'] < date('Y-m-d')
                     || (int) $item['location_warehouse_id'] !== (int) $receipt['warehouse_id']
                     || (int) $item['location_status'] !== 1 || (float) $item['quantity'] <= 0
                 ) {
-                    throw new DomainException('Có dòng hàng sai loại, chưa đạt QC hoặc vị trí không thuộc kho nhập.');
+                    throw new DomainException('Có dòng hàng sai loại, sai lô, hết hạn, chưa đạt QC hoặc vị trí không thuộc kho nhập.');
                 }
                 if (
                     !$isRaw && !$isDefectiveReturn && ((int) $item['product_id'] !== (int) $request['product_id']
@@ -383,12 +386,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $updatePoItem = $pdo->prepare(
                     'UPDATE po_items SET received_qty = received_qty + :quantity
-                     WHERE po_id = :po_id AND product_id = :product_id'
+                     WHERE po_id = :po_id
+                       AND product_id = :product_id
+                       AND received_qty + :quantity_guard <= ordered_qty'
                 );
                 foreach ($receivedByProduct as $productId => $quantity) {
-                    $updatePoItem->execute(['quantity' => $quantity, 'po_id' => $poId, 'product_id' => $productId]);
+                    $updatePoItem->execute([
+                        'quantity' => $quantity,
+                        'quantity_guard' => $quantity,
+                        'po_id' => $poId,
+                        'product_id' => $productId,
+                    ]);
                     if ($updatePoItem->rowCount() !== 1) {
-                        throw new DomainException('Không tìm thấy dòng PO tương ứng với sản phẩm đã nhận.');
+                        throw new DomainException('Không tìm thấy dòng PO hoặc số lượng nhập vượt số lượng đặt mua còn lại.');
                     }
                 }
                 $pdo->prepare("UPDATE raw_material_inbound_requests SET status = 'RECEIVED' WHERE id = ? AND status = 'RECEIPT_CREATED'")
@@ -404,11 +414,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute([$requestId]);
                 $planUpdate = $pdo->prepare(
                     "UPDATE production_plans
-                     SET completed_quantity = completed_quantity + :quantity,
-                         status = IF(completed_quantity + :quantity_check >= planned_quantity, 'COMPLETED', 'IN_PROGRESS')
-                     WHERE id = :id"
+                     SET status = IF(
+                            completed_quantity + :quantity_check >= planned_quantity,
+                            'COMPLETED',
+                            'IN_PROGRESS'
+                         ),
+                         completed_quantity = completed_quantity + :quantity
+                     WHERE id = :id
+                       AND status <> 'CANCELLED'
+                       AND completed_quantity + :quantity_guard <= planned_quantity"
                 );
-                $planUpdate->execute(['quantity' => $totalQuantity, 'quantity_check' => $totalQuantity, 'id' => $planId]);
+
+                $planUpdate->execute([
+                    'quantity' => $totalQuantity,
+                    'quantity_check' => $totalQuantity,
+                    'quantity_guard' => $totalQuantity,
+                    'id' => $planId,
+                ]);
+
+                if ($planUpdate->rowCount() !== 1) {
+                    throw new DomainException(
+                        'Kế hoạch đã bị hủy hoặc số lượng thành phẩm nhập vượt kế hoạch sản xuất.'
+                    );
+                }
             }
             $pdo->prepare("UPDATE stock_receipts SET status = 'RECEIVED', approved_by = :user_id, receipt_date = NOW() WHERE id = :id")
                 ->execute(['user_id' => currentUser()['id'], 'id' => $receiptId]);

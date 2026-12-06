@@ -10,6 +10,457 @@ require_once __DIR__ . '/../../config/database.php';
 requirePageAccess('dashboard');
 $currentUser = currentUser();
 
+// DASHBOARD RIENG CHO 5 PHAN XUONG
+if ($currentUser['role'] === ROLE_WORKSHOP) {
+
+    $pageTitle = 'Bảng điều khiển phân xưởng';
+    $pdo = Database::getConnection();
+    $workshopId = (int) ($currentUser['workshop_id'] ?? 0);
+
+    $workshop = null;
+    $plans = [];
+    $dashboardError = '';
+
+    $esc = static function ($value): string {
+        return htmlspecialchars(
+            (string) $value,
+            ENT_QUOTES,
+            'UTF-8'
+        );
+    };
+
+    try {
+        if (!$pdo instanceof PDO) {
+            throw new RuntimeException('Không kết nối được cơ sở dữ liệu.');
+        }
+
+        if ($workshopId <= 0) {
+            throw new DomainException(
+                'Tài khoản chưa được phân công phân xưởng.'
+            );
+        }
+
+        $stmt = $pdo->prepare(
+            'SELECT id, workshop_code, workshop_name, status
+             FROM workshops WHERE id = ?'
+        );
+
+        $stmt->execute([$workshopId]);
+        $workshop = $stmt->fetch();
+
+        if (!$workshop) {
+            throw new DomainException('Không tìm thấy phân xưởng.');
+        }
+
+        $stmt = $pdo->prepare(
+            "SELECT pp.id,
+                    pp.plan_code,
+                    pp.planned_quantity,
+                    pp.completed_quantity,
+                    pp.start_date,
+                    pp.end_date,
+                    pp.status,
+                    p.sku,
+                    p.name AS product_name,
+                    p.unit,
+                    (
+                        SELECT mr.status
+                        FROM material_requests mr
+                        WHERE mr.production_plan_id = pp.id
+                          AND (
+                              mr.workshop_id IS NULL
+                              OR mr.workshop_id = pp.workshop_id
+                          )
+                        ORDER BY mr.id DESC
+                        LIMIT 1
+                    ) AS material_status
+             FROM production_plans pp
+             JOIN products p ON p.id = pp.product_id
+             WHERE pp.workshop_id = ?
+             ORDER BY
+                CASE pp.status
+                    WHEN 'PLANNED' THEN 1
+                    WHEN 'IN_PROGRESS' THEN 2
+                    WHEN 'COMPLETED' THEN 3
+                    ELSE 4
+                END,
+                pp.end_date ASC,
+                pp.id DESC"
+        );
+
+        $stmt->execute([$workshopId]);
+        $plans = $stmt->fetchAll();
+
+    } catch (DomainException $e) {
+        $dashboardError = $e->getMessage();
+
+    } catch (Throwable $e) {
+        error_log('Workshop dashboard: ' . $e->getMessage());
+        $dashboardError = 'Không tải được dữ liệu phân xưởng.';
+    }
+
+    $stats = [
+        'total' => count($plans),
+        'pending' => 0,
+        'processing' => 0,
+        'completed' => 0
+    ];
+
+    foreach ($plans as $plan) {
+
+        if (
+            $plan['status'] === 'PLANNED'
+            && in_array(
+                $plan['material_status'],
+                [null, 'REJECTED'],
+                true
+            )
+        ) {
+            $stats['pending']++;
+        }
+
+        if ($plan['status'] === 'IN_PROGRESS') {
+            $stats['processing']++;
+        }
+
+        if ($plan['status'] === 'COMPLETED') {
+            $stats['completed']++;
+        }
+    }
+
+    $planStatuses = [
+        'PLANNED' => ['Đã lập kế hoạch', 'warning'],
+        'IN_PROGRESS' => ['Đang thực hiện', 'primary'],
+        'COMPLETED' => ['Hoàn thành', 'success'],
+        'CANCELLED' => ['Đã hủy', 'secondary']
+    ];
+
+    $materialStatuses = [
+        'PENDING' => ['Chờ duyệt cấp NVL', 'warning'],
+        'APPROVED' => ['Đã duyệt, chờ cấp phát', 'info'],
+        'FULFILLED' => ['Đã cấp nguyên liệu', 'success'],
+        'REJECTED' => ['Yêu cầu bị từ chối', 'danger']
+    ];
+
+    include __DIR__ . '/../../includes/header.php';
+    include __DIR__ . '/../../includes/sidebar.php';
+    include __DIR__ . '/../../includes/navbar.php';
+    ?>
+
+    <div class="page-container">
+
+        <div class="bg-white border rounded-3 p-4 mb-4">
+            <h4 class="fw-bold mb-2">
+                <i class="fa-solid fa-industry text-danger me-2"></i>
+
+                <?= $esc(
+                    $workshop
+                        ? $workshop['workshop_code'] . ' - ' . $workshop['workshop_name']
+                        : 'Phân xưởng sản xuất'
+                ) ?>
+            </h4>
+
+            <div class="text-muted">
+                Xin chào <?= $esc($currentUser['fullname']) ?>.
+                Theo dõi kế hoạch sản xuất và yêu cầu nguyên liệu
+                của phân xưởng được phân công.
+            </div>
+        </div>
+
+        <?php if ($dashboardError !== ''): ?>
+            <div class="alert alert-danger">
+                <?= $esc($dashboardError) ?>
+            </div>
+        <?php else: ?>
+
+        <div class="row g-3 mb-4">
+
+            <?php
+            $cards = [
+                [
+                    'Kế hoạch được giao',
+                    $stats['total'],
+                    'primary',
+                    'fa-calendar-days'
+                ],
+                [
+                    'Chờ lập yêu cầu NVL',
+                    $stats['pending'],
+                    'warning',
+                    'fa-clock'
+                ],
+                [
+                    'Đang thực hiện',
+                    $stats['processing'],
+                    'info',
+                    'fa-industry'
+                ],
+                [
+                    'Đã hoàn thành',
+                    $stats['completed'],
+                    'success',
+                    'fa-circle-check'
+                ]
+            ];
+            ?>
+
+            <?php foreach ($cards as $card): ?>
+
+                <div class="col-sm-6 col-xl-3">
+                    <div class="card border-0 shadow-sm h-100">
+                        <div class="card-body">
+                            <div class="d-flex justify-content-between">
+                                <div>
+                                    <div class="text-muted small mb-2">
+                                        <?= $esc($card[0]) ?>
+                                    </div>
+
+                                    <h2 class="fw-bold mb-0 text-<?= $esc($card[2]) ?>">
+                                        <?= (int) $card[1] ?>
+                                    </h2>
+                                </div>
+
+                                <i class="fa-solid <?= $esc($card[3]) ?>
+                                    fs-3 text-<?= $esc($card[2]) ?>"></i>
+
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            <?php endforeach; ?>
+
+        </div>
+
+        <h5 class="fw-bold mb-3">
+            <i class="fa-solid fa-list-check text-danger me-2"></i>
+            Nghiệp vụ phân xưởng
+        </h5>
+
+        <div class="row g-3 mb-4">
+
+            <div class="col-md-6">
+                <a href="<?= BASE_URL ?>/pages/material_requests/"
+                   class="card text-decoration-none border-0 shadow-sm h-100">
+                    <div class="card-body p-4">
+                        <i class="fa-solid fa-file-circle-plus
+                            text-primary fs-3 mb-3"></i>
+
+                        <h5 class="fw-bold text-dark">
+                            Yêu cầu nhận nguyên liệu
+                        </h5>
+
+                        <div class="text-muted">
+                            Lập yêu cầu theo kế hoạch được giao.
+                        </div>
+                    </div>
+                </a>
+            </div>
+
+            <div class="col-md-6">
+                <a href="<?= BASE_URL ?>/pages/production_output/"
+                   class="card text-decoration-none border-0 shadow-sm h-100">
+                    <div class="card-body p-4">
+                        <i class="fa-solid fa-boxes-stacked
+                            text-success fs-3 mb-3"></i>
+
+                        <h5 class="fw-bold text-dark">
+                            Báo cáo thành phẩm
+                        </h5>
+
+                        <div class="text-muted">
+                            Ghi nhận kết quả sản xuất và gửi QA/QC.
+                        </div>
+                    </div>
+                </a>
+            </div>
+
+        </div>
+
+        <div class="card border-0 shadow-sm mb-4">
+
+            <div class="card-header bg-white py-3">
+                <h5 class="fw-bold mb-1">
+                    <i class="fa-solid fa-calendar-check text-danger me-2"></i>
+                    Danh sách kế hoạch sản xuất được giao
+                </h5>
+
+                <div class="text-muted small">
+                    Chỉ hiển thị kế hoạch thuộc phân xưởng đang đăng nhập.
+                    Dữ liệu lấy trực tiếp từ cơ sở dữ liệu.
+                </div>
+            </div>
+
+            <div class="table-responsive">
+
+                <table class="table table-hover align-middle mb-0">
+
+                    <thead class="table-light">
+                        <tr>
+                            <th>Mã kế hoạch</th>
+                            <th>Thành phẩm</th>
+                            <th>Sản lượng kế hoạch</th>
+                            <th>Đã nhập kho</th>
+                            <th>Thời gian</th>
+                            <th>Nguyên liệu</th>
+                            <th>Trạng thái</th>
+                            <th>Thao tác</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+
+                    <?php foreach ($plans as $plan): ?>
+
+                        <?php
+                        $status = $planStatuses[$plan['status']]
+                            ?? [$plan['status'], 'secondary'];
+
+                        $material = $materialStatuses[$plan['material_status'] ?? '']
+                            ?? ['Chưa gửi yêu cầu', 'secondary'];
+                        ?>
+
+                        <tr>
+
+                            <td class="fw-bold">
+                                <?= $esc($plan['plan_code']) ?>
+                            </td>
+
+                            <td>
+                                <?= $esc($plan['product_name']) ?>
+                                <div class="small text-muted">
+                                    <?= $esc($plan['sku']) ?>
+                                </div>
+                            </td>
+
+                            <td>
+                                <?= number_format(
+                                    (float) $plan['planned_quantity'],
+                                    0, ',', '.'
+                                ) ?>
+                                <?= $esc($plan['unit']) ?>
+                            </td>
+
+                            <td>
+                                <?= number_format(
+                                    (float) $plan['completed_quantity'],
+                                    0, ',', '.'
+                                ) ?>
+                            </td>
+
+                            <td class="small">
+                                <?= $esc(date(
+                                    'd/m/Y',
+                                    strtotime($plan['start_date'])
+                                )) ?>
+
+                                &rarr;
+
+                                <?= $esc(date(
+                                    'd/m/Y',
+                                    strtotime($plan['end_date'])
+                                )) ?>
+                            </td>
+
+                            <td>
+                                <span class="badge text-bg-<?= $esc($material[1]) ?>">
+                                    <?= $esc($material[0]) ?>
+                                </span>
+                            </td>
+
+                            <td>
+                                <span class="badge text-bg-<?= $esc($status[1]) ?>">
+                                    <?= $esc($status[0]) ?>
+                                </span>
+                            </td>
+
+                            <td class="text-nowrap">
+
+                                <?php if (
+                                    $plan['status'] === 'PLANNED'
+                                    && in_array(
+                                        $plan['material_status'],
+                                        [null, 'REJECTED'],
+                                        true
+                                    )
+                                ): ?>
+
+                                    <a href="<?= BASE_URL ?>/pages/material_requests/"
+                                       class="btn btn-sm btn-primary">
+                                        Yêu cầu NVL
+                                    </a>
+
+                                <?php elseif (
+                                    in_array(
+                                        $plan['status'],
+                                        ['PLANNED', 'IN_PROGRESS'],
+                                        true
+                                    )
+                                    && $plan['material_status'] === 'FULFILLED'
+                                    && (float) $plan['completed_quantity'] <
+                                       (float) $plan['planned_quantity']
+                                ): ?>
+
+                                    <a href="<?= BASE_URL ?>/pages/production_output/"
+                                       class="btn btn-sm btn-success">
+                                        Báo cáo TP
+                                    </a>
+
+                                <?php elseif (
+                                    in_array(
+                                        $plan['material_status'],
+                                        ['PENDING', 'APPROVED'],
+                                        true
+                                    )
+                                ): ?>
+
+                                    <span class="text-muted small">
+                                        Chờ cấp phát
+                                    </span>
+
+                                <?php else: ?>
+                                    —
+                                <?php endif; ?>
+
+                            </td>
+                        </tr>
+
+                    <?php endforeach; ?>
+
+                    <?php if ($plans === []): ?>
+                        <tr>
+                            <td colspan="8" class="text-center py-5 text-muted">
+
+                                <i class="fa-solid fa-calendar-xmark
+                                    fs-1 mb-3 d-block"></i>
+
+                                Phân xưởng chưa có kế hoạch sản xuất được giao.
+
+                                <div class="small mt-2">
+                                    Chờ Bộ phận lập kế hoạch chỉ định phân xưởng.
+                                </div>
+
+                            </td>
+                        </tr>
+                    <?php endif; ?>
+
+                    </tbody>
+
+                </table>
+
+            </div>
+
+        </div>
+
+        <?php endif; ?>
+
+    </div>
+
+    <?php
+    include __DIR__ . '/../../includes/footer.php';
+    exit;
+}
+
 if ($currentUser['role'] === ROLE_STAFF) {
     $warehouseId = staffWarehouseId();
     $pageTitle = 'Bảng điều khiển kho';

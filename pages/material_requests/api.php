@@ -32,10 +32,18 @@ if (!canAccessPage('material_requests')) {
     ]);
 }
 
-if (!hasRole(ROLE_WORKSHOP, ROLE_PLANNING)) {
+if (!hasRole(ROLE_WORKSHOP)) {
     sendJson(403, [
         'success' => false,
-        'message' => 'Chỉ Xưởng sản xuất hoặc Lập kế hoạch mới được gửi yêu cầu nguyên liệu.'
+        'message' => 'Chỉ Xưởng sản xuất được gửi yêu cầu nguyên liệu.'
+    ]);
+}
+
+$workshopId = (int) ($user['workshop_id'] ?? 0);
+if ($workshopId <= 0) {
+    sendJson(403, [
+        'success' => false,
+        'message' => 'Tài khoản chưa được chỉ định phân xưởng.'
     ]);
 }
 
@@ -105,6 +113,7 @@ try {
             plan_code,
             product_id,
             planned_quantity AS quantity,
+            workshop_id,
             status
         FROM production_plans
         WHERE id = ?
@@ -118,6 +127,10 @@ try {
         throw new DomainException(
             'Không tìm thấy kế hoạch sản xuất.'
         );
+    }
+
+    if ((int) $plan['workshop_id'] !== $workshopId) {
+        throw new DomainException('Kế hoạch không thuộc phân xưởng của bạn.');
     }
 
     if ($plan['status'] !== 'PLANNED') {
@@ -220,18 +233,20 @@ try {
         INSERT INTO material_requests (
             request_code,
             production_plan_id,
+            workshop_id,
             needed_date,
             priority,
             status,
             note,
             created_by
         )
-        VALUES (?, ?, ?, ?, 'PENDING', ?, ?)
+        VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)
     ");
 
     $stmt->execute([
         $requestCode,
         $planId,
+        $workshopId,
         $neededDate,
         $priority,
         $note !== '' ? $note : null,
@@ -266,9 +281,7 @@ $stmt = $pdo->prepare("
         ]);
     }
 
-    $department = $user['role'] === ROLE_PLANNING
-        ? 'Lập kế hoạch'
-        : 'Xưởng sản xuất';
+    $department = 'Xưởng sản xuất';
     logStatusHistory(
         $pdo,
         'MATERIAL_REQUEST',

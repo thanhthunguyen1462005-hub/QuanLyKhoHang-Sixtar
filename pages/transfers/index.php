@@ -207,7 +207,99 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($transfer['status'] !== 'PENDING') {
                     throw new DomainException('Phiếu không còn ở trạng thái chờ duyệt.');
                 }
+
+                if ($transfer['defective_return_id'] !== null) {
+
+                    $defectiveLock = $pdo->prepare(
+                        'SELECT status
+                         FROM defective_returns
+                         WHERE id = :id FOR UPDATE'
+                    );
+
+                    $defectiveLock->execute([
+                        'id' => $transfer['defective_return_id'],
+                    ]);
+
+                    if ($defectiveLock->fetchColumn() !== 'QC_DONE') {
+                        throw new DomainException(
+                            'Hồ sơ hàng lỗi không còn hợp lệ. Không thể duyệt điều chuyển.'
+                        );
+                    }
+                }
+
+                // Kiem tra lai kho dich truoc khi xuat kho nguon.
+                $destinationLock = $pdo->prepare(
+                    'SELECT code, type, status, is_audit_locked
+                     FROM warehouses
+                     WHERE id = :id FOR UPDATE'
+                );
+
+                $destinationLock->execute([
+                    'id' => $transfer['to_warehouse_id'],
+                ]);
+
+                $destinationWarehouse = $destinationLock->fetch();
+
+                if (!$destinationWarehouse) {
+                    throw new DomainException('Không tìm thấy kho đích.');
+                }
+
+                if ($destinationWarehouse['status'] !== 'ACTIVE') {
+                    throw new DomainException(
+                        'Kho đích hiện không hoạt động.'
+                    );
+                }
+
+                if ((int) $destinationWarehouse['is_audit_locked'] === 1) {
+                    throw new DomainException(
+                        'Kho đích đang kiểm kê. Không thể duyệt điều chuyển.'
+                    );
+                }
+
+                $destinationLocationCheck = $pdo->prepare(
+                    'SELECT id FROM warehouse_locations
+                     WHERE id = :location_id
+                       AND warehouse_id = :warehouse_id
+                       AND status = 1
+                     FOR UPDATE'
+                );
+
+                $lotCheck = $pdo->prepare(
+                    'SELECT qc_status, expiry_date
+                     FROM product_lots
+                     WHERE id = :id FOR UPDATE'
+                );
+
                 foreach ($items as $item) {
+                    $destinationLocationCheck->execute([
+                        'location_id' => $item['to_location_id'],
+                        'warehouse_id' => $transfer['to_warehouse_id'],
+                    ]);
+
+                    if (!$destinationLocationCheck->fetchColumn()) {
+                        throw new DomainException(
+                            'Vị trí lưu trữ tại kho đích không còn hợp lệ.'
+                        );
+                    }
+
+                    if ($destinationWarehouse['type'] !== 'DEFECTIVE_RETURN') {
+                        $lotCheck->execute([
+                            'id' => $item['lot_id'],
+                        ]);
+
+                        $currentLot = $lotCheck->fetch();
+
+                        if (
+                            !$currentLot
+                            || $currentLot['qc_status'] !== 'PASSED'
+                            || $currentLot['expiry_date'] < date('Y-m-d')
+                        ) {
+                            throw new DomainException(
+                                'Lô hàng không đạt điều kiện điều chuyển vào kho thường.'
+                            );
+                        }
+                    }
+
                     $change = adjustInventoryStock(
                         $pdo,
                         (int) $transfer['from_warehouse_id'],
@@ -372,7 +464,7 @@ if ($pdo !== null) {
         $positionQuery = $pdo->prepare($positionSql);
         $positionQuery->execute($positionParams);
         $positions = $positionQuery->fetchAll();
-        $warehouses = $pdo->query("SELECT id, code, name, type FROM warehouses WHERE status = 'ACTIVE' ORDER BY code")->fetchAll();
+        $warehouses = $pdo->query("SELECT id, code, name, type FROM warehouses WHERE status = 'ACTIVE' AND is_audit_locked = 0 ORDER BY code")->fetchAll();
         $locationRows = $pdo->query(
             'SELECT id, warehouse_id, location_code FROM warehouse_locations WHERE status = 1 ORDER BY location_code'
         )->fetchAll();

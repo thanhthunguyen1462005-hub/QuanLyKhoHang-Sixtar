@@ -21,7 +21,7 @@ if (currentUser() === null) {
     ]);
 }
 
-if (!canAccessPage('production_planning')) {
+if (!canAccessPage('production_planning') || !hasRole(ROLE_PLANNING)) {
     sendJson(403, [
         'success' => false,
         'message' => 'Bạn không có quyền lập kế hoạch sản xuất.'
@@ -93,6 +93,8 @@ if (
                 pp.id,
                 pp.plan_code,
                 pp.product_id,
+                pp.workshop_id,
+                CONCAT(w.workshop_code, ' - ', w.workshop_name) AS workshop_name,
                 p.name AS product_name,
                 pp.planned_quantity AS quantity,
                 pp.start_date,
@@ -102,6 +104,7 @@ if (
                 pp.notes AS note
             FROM production_plans pp
             JOIN products p ON p.id = pp.product_id
+            LEFT JOIN workshops w ON w.id = pp.workshop_id
             ORDER BY pp.id DESC
         ");
 
@@ -134,6 +137,12 @@ if (
         ['options' => ['min_range' => 1]]
     );
 
+    $workshopId = filter_var(
+        $_POST['workshop_id'] ?? null,
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 1]]
+    );
+
     $quantity = filter_var(
         $_POST['quantity'] ?? null,
         FILTER_VALIDATE_INT,
@@ -161,6 +170,7 @@ if (
 
     if (
         !$productId ||
+        !$workshopId ||
         !$quantity ||
         !$validDate($start) ||
         !$validDate($end) ||
@@ -194,6 +204,18 @@ if (
     }
 
     $pdo->beginTransaction();
+    $workshopQuery = $pdo->prepare(
+        "SELECT id FROM workshops WHERE id = ? AND status = 'ACTIVE' FOR UPDATE"
+    );
+    $workshopQuery->execute([$workshopId]);
+    if (!$workshopQuery->fetchColumn()) {
+        $pdo->rollBack();
+        sendJson(422, [
+            'success' => false,
+            'message' => 'Phân xưởng không tồn tại hoặc không hoạt động.'
+        ]);
+    }
+
     $newlyReserved = 0.0;
     if ($orderCode !== '') {
         $orderLineQuery = $pdo->prepare(
@@ -271,15 +293,16 @@ if (
 
     $stmt = $pdo->prepare("
         INSERT INTO production_plans
-            (plan_code, product_id, planned_quantity,
+            (plan_code, product_id, workshop_id, planned_quantity,
              start_date, end_date, status, order_code, created_by, notes)
         VALUES
-            (?, ?, ?, ?, ?, 'PLANNED', ?, ?, ?)
+            (?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?, ?)
     ");
 
     $stmt->execute([
         $planCode,
         $productId,
+        $workshopId,
         $quantity,
         $start,
         $end,

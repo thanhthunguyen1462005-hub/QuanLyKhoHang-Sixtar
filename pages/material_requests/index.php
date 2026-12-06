@@ -11,7 +11,15 @@ requirePageAccess('material_requests');
 $currentUser = currentUser();
 $pdo = Database::getConnection();
 $canApprove = hasRole(ROLE_MANAGER);
-$canCreate = hasRole(ROLE_WORKSHOP, ROLE_PLANNING);
+$isWorkshop = hasRole(ROLE_WORKSHOP);
+$workshopId = (int) ($currentUser['workshop_id'] ?? 0);
+$canCreate = $isWorkshop && $workshopId > 0;
+$workshopParams = $isWorkshop ? ['workshop_id' => $workshopId] : [];
+$planScope = $isWorkshop ? ' AND pp.workshop_id = :workshop_id' : '';
+$requestScope = $isWorkshop
+    ? ' AND pp.workshop_id = :workshop_id
+        AND (mr.workshop_id IS NULL OR mr.workshop_id = pp.workshop_id)'
+    : '';
 
 $plans = [];
 $materialsByPlan = [];
@@ -319,7 +327,7 @@ try {
     );
 
     // Danh sách kế hoạch sản xuất chưa có yêu cầu đang hiệu lực.
-    $stmt = $pdo->query("
+    $stmt = $pdo->prepare("
         SELECT
             pp.id,
             pp.plan_code,
@@ -345,13 +353,15 @@ try {
                     'FULFILLED'
                 )
           )
+        $planScope
         ORDER BY pp.id DESC
     ");
+    $stmt->execute($workshopParams);
 
     $plans = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // Danh sách nguyên liệu theo BOM.
-    $stmt = $pdo->query("
+    $stmt = $pdo->prepare("
         SELECT
             pp.id AS plan_id,
             b.material_id,
@@ -378,15 +388,17 @@ try {
         ) stock
             ON stock.product_id = b.material_id
         WHERE pp.status = 'PLANNED'
+        $planScope
         ORDER BY pp.id DESC, b.material_id
     ");
+    $stmt->execute($workshopParams);
 
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
         $materialsByPlan[(string) $item['plan_id']][] = $item;
     }
 
     // Danh sách phiếu yêu cầu nguyên liệu.
-    $requests = $pdo->query(
+    $requestsQuery = $pdo->prepare(
         'SELECT
             mr.id,
             mr.request_code,
@@ -401,6 +413,7 @@ try {
             p.sku,
             p.name AS product_name,
             w.code AS warehouse_code,
+            workshop.workshop_name,
             u.fullname AS requester
          FROM material_requests mr
          JOIN production_plans pp
@@ -409,11 +422,16 @@ try {
             ON p.id = pp.product_id
          LEFT JOIN warehouses w
             ON w.id = mr.approved_warehouse_id
+         LEFT JOIN workshops workshop
+            ON workshop.id = COALESCE(mr.workshop_id, pp.workshop_id)
          LEFT JOIN users u
             ON u.id = CAST(mr.created_by AS UNSIGNED)
+         WHERE 1 = 1' . $requestScope . '
          ORDER BY mr.id DESC
          LIMIT 100'
-    )->fetchAll(PDO::FETCH_ASSOC);
+    );
+    $requestsQuery->execute($workshopParams);
+    $requests = $requestsQuery->fetchAll(PDO::FETCH_ASSOC);
 
     // Xem chi tiết phiếu.
     if ($selectedRequestId !== null) {
@@ -448,19 +466,19 @@ try {
              LEFT JOIN warehouses w
                 ON w.id = mr.approved_warehouse_id
              LEFT JOIN workshops workshop
-                ON workshop.id = mr.workshop_id
+                ON workshop.id = COALESCE(mr.workshop_id, pp.workshop_id)
              LEFT JOIN users creator
                 ON creator.id = mr.created_by
              LEFT JOIN roles requester_role
                 ON requester_role.id = creator.role_id
              LEFT JOIN users approver
                 ON approver.id = mr.approved_by
-             WHERE mr.id = :id'
+             WHERE mr.id = :id' . $requestScope
         );
 
         $selectedRequestQuery->execute([
             'id' => $selectedRequestId
-        ]);
+        ] + $workshopParams);
 
         $selectedRequest = $selectedRequestQuery->fetch(
             PDO::FETCH_ASSOC
@@ -601,7 +619,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 ? 'Quản lý kho · Duyệt yêu cầu'
                 : (
                     $currentUser['role'] === ROLE_PLANNING
-                    ? 'Lập kế hoạch · Gửi yêu cầu'
+                    ? 'Lập kế hoạch · Theo dõi yêu cầu'
                     : 'Xưởng sản xuất · Gửi yêu cầu'
                 )
             ?>
@@ -621,6 +639,10 @@ include __DIR__ . '/../../includes/navbar.php';
     <?php endif; ?>
 
     <div id="resultMessage" role="status" aria-live="polite"></div>
+
+    <?php if ($isWorkshop && !$canCreate): ?>
+        <div class="alert alert-warning">Tài khoản chưa được chỉ định phân xưởng. Vui lòng liên hệ quản trị viên.</div>
+    <?php endif; ?>
 
     <?php if ($canCreate): ?>
 
@@ -921,7 +943,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <tr>
                         <th>Mã yêu cầu / KHSX</th>
                         <th>Thành phẩm</th>
-                        <th>Người gửi</th>
+                        <th>Phân xưởng / Người gửi</th>
                         <th>Ngày cần</th>
                         <th>Kho được duyệt</th>
                         <th>Trạng thái</th>
@@ -972,7 +994,8 @@ include __DIR__ . '/../../includes/navbar.php';
                             </td>
 
                             <td>
-                                <?= wmsEsc($request['requester'] ?? '—') ?>
+                                <?= wmsEsc($request['workshop_name'] ?? 'Chưa chỉ định') ?>
+                                <div class="small text-muted"><?= wmsEsc($request['requester'] ?? '—') ?></div>
                             </td>
 
                             <td>

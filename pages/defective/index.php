@@ -665,6 +665,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($record === false || !in_array($record['status'], ['OPEN', 'QC_DONE'], true)) {
                 throw new DomainException('Chỉ bản ghi đang mở hoặc đã QC mới có thể hủy.');
             }
+
+            $linkedDocuments = [
+                [
+                    "SELECT id FROM stock_transfers
+                     WHERE defective_return_id = ?
+                       AND status IN ('PENDING', 'IN_TRANSIT', 'COMPLETED')
+                     LIMIT 1 FOR UPDATE",
+                    $recordId,
+                ],
+                [
+                    "SELECT id FROM stock_issues
+                     WHERE defective_return_id = ?
+                       AND status IN ('DRAFT', 'WAITING_APPROVAL', 'APPROVED', 'ISSUED')
+                     LIMIT 1 FOR UPDATE",
+                    $recordId,
+                ],
+                [
+                    "SELECT id FROM stock_receipts
+                     WHERE reference_doc = ?
+                       AND receipt_type = 'DEFECTIVE_RETURN'
+                       AND status IN ('PENDING', 'APPROVED', 'RECEIVED')
+                     LIMIT 1 FOR UPDATE",
+                    $record['record_code'],
+                ],
+                [
+                    'SELECT id FROM defective_return_dispositions
+                     WHERE defective_return_id = ?
+                     LIMIT 1 FOR UPDATE',
+                    $recordId,
+                ],
+            ];
+
+            foreach ($linkedDocuments as $linkedDocument) {
+                $linkedQuery = $pdo->prepare($linkedDocument[0]);
+                $linkedQuery->execute([$linkedDocument[1]]);
+
+                if ($linkedQuery->fetchColumn()) {
+                    throw new DomainException(
+                        'Không thể hủy hồ sơ vì đã có chứng từ đang xử lý hoặc đã hoàn tất. Hãy kiểm tra chứng từ liên quan.'
+                    );
+                }
+            }
+
             $pdo->prepare("UPDATE defective_returns SET status = 'CANCELLED', notes = CONCAT(COALESCE(notes, ''), '\nHủy: ', :reason) WHERE id = :id")
                 ->execute(['reason' => $reason, 'id' => $recordId]);
             logStatusHistory($pdo, 'DEFECTIVE_RETURN', $record['record_code'], $record['status'], 'CANCELLED', 'Kho', $reason);

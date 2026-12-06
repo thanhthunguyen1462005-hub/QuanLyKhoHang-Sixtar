@@ -9,6 +9,7 @@ requirePageAccess('production_planning');
 
 $materials = [];
 $finishedProducts = [];
+$workshops = [];
 $salesOrderLines = [];
 $dbError = null;
 
@@ -39,6 +40,10 @@ try {
         ORDER BY p.id
     ";
 
+    $workshops = $pdo->query(
+        "SELECT id, workshop_code, workshop_name FROM workshops
+         WHERE status = 'ACTIVE' ORDER BY workshop_code"
+    )->fetchAll();
     $materials = $pdo->query($sql)->fetchAll();
     $finishedProducts = $pdo->query("
     SELECT id, sku, name, unit
@@ -152,7 +157,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="card-header bg-white fw-semibold">Danh sách kế hoạch sản xuất</div>
     <div class="table-responsive">
       <table class="table table-hover align-middle mb-0">
-        <thead class="table-light"><tr><th>Mã kế hoạch</th><th>Đơn bán</th><th>Sản phẩm</th><th>Số lượng</th><th>Ngày bắt đầu</th><th>Ngày kết thúc</th><th>Trạng thái</th><th></th></tr></thead>
+        <thead class="table-light"><tr><th>Mã kế hoạch</th><th>Đơn bán</th><th>Sản phẩm</th><th>Phân xưởng</th><th>Số lượng</th><th>Ngày bắt đầu</th><th>Ngày kết thúc</th><th>Trạng thái</th><th></th></tr></thead>
         <tbody id="plansBody"></tbody>
       </table>
     </div>
@@ -188,6 +193,18 @@ include __DIR__ . '/../../includes/navbar.php';
 </select>
 </div>
         <div class="col-md-6"><label class="form-label" for="quantity">Số lượng (thùng) *</label><input class="form-control" type="number" id="quantity" min="1" max="1000000" step="1" required></div>
+        <div class="col-12">
+            <label class="form-label" for="workshop">Phân xưởng thực hiện *</label>
+            <select class="form-select" id="workshop" required>
+                <option value="">-- Chọn phân xưởng --</option>
+                <?php foreach ($workshops as $workshop): ?>
+                    <option value="<?= (int) $workshop['id'] ?>">
+                        <?= wmsEsc($workshop['workshop_code'] . ' - ' . $workshop['workshop_name']) ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+            <div class="form-text">Chỉ phân xưởng được giao mới có thể gửi yêu cầu nguyên liệu và báo cáo thành phẩm.</div>
+        </div>
         <div class="col-md-6"><label class="form-label" for="startDate">Ngày bắt đầu *</label><input class="form-control" type="date" id="startDate" required></div>
         <div class="col-md-6"><label class="form-label" for="endDate">Ngày kết thúc *</label><input class="form-control" type="date" id="endDate" required></div>
         <div class="col-12">
@@ -408,6 +425,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
                     <td>${escapeHtml(p.plan_code)}</td>
                     <td>${escapeHtml(p.order_code || '—')}</td>
                     <td>${escapeHtml(p.product_name)}</td>
+                    <td>${escapeHtml(p.workshop_name || 'Chưa chỉ định')}</td>
                     <td>${formatNumber(p.quantity)}</td>
                     <td>${formatDate(p.start_date)}</td>
                     <td>${formatDate(p.end_date)}</td>
@@ -426,7 +444,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
                 </tr>
             `).join('')
             : `<tr>
-                <td colspan="8" class="text-center text-muted py-4">
+                <td colspan="9" class="text-center text-muted py-4">
                     Chưa có kế hoạch trong MySQL.
                 </td>
                </tr>`;
@@ -455,6 +473,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
 
         const productId = Number($('product').value);
         const quantity = Number($('quantity').value);
+        const workshopId = Number($('workshop').value);
         const start = $('startDate').value;
         const end = $('endDate').value;
         const orderLine = $('orderLine').selectedOptions[0];
@@ -466,6 +485,8 @@ $('planModal').addEventListener('show.bs.modal', () => {
         if (
             !Number.isSafeInteger(productId) ||
             productId < 1 ||
+            !Number.isSafeInteger(workshopId) ||
+            workshopId < 1 ||
             !Number.isSafeInteger(quantity) ||
             quantity < 1 ||
             quantity > 1000000 ||
@@ -474,7 +495,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
             end < start
         ) {
             $('formError').textContent =
-                'Vui lòng nhập sản phẩm, số lượng và ngày hợp lệ.';
+                'Vui lòng chọn sản phẩm, phân xưởng, số lượng và ngày hợp lệ.';
             return;
         }
         if (orderCode && quantity > maxOrderQuantity) {
@@ -486,6 +507,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
         const formData = new FormData();
 
         formData.append('product_id', String(productId));
+        formData.append('workshop_id', String(workshopId));
         formData.append('quantity', String(quantity));
         formData.append('start_date', start);
         formData.append('end_date', end);
@@ -592,6 +614,9 @@ $('planModal').addEventListener('show.bs.modal', () => {
 
         <p><strong>Sản phẩm:</strong>
             ${escapeHtml(plan.product_name)}</p>
+
+        <p><strong>Phân xưởng:</strong>
+            ${escapeHtml(plan.workshop_name || 'Chưa chỉ định')}</p>
 
         <p><strong>Số lượng:</strong>
             ${formatNumber(plan.quantity)} thùng</p>
@@ -752,7 +777,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
     loadPlans().catch(error => {
         $('plansBody').innerHTML = `
             <tr>
-                <td colspan="7" class="text-danger text-center py-4">
+                <td colspan="9" class="text-danger text-center py-4">
                     ${escapeHtml(error.message)}
                 </td>
             </tr>
