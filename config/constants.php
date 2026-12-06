@@ -46,7 +46,8 @@ function detectBaseUrl(): string
         if ($matchesProject) {
             $relScript = substr($scriptRealNorm, strlen($projectRootNorm));
             $scriptNameNorm = str_replace('\\', '/', $scriptName);
-            if (strlen($scriptNameNorm) >= strlen($relScript)
+            if (
+                strlen($scriptNameNorm) >= strlen($relScript)
                 && substr_compare($scriptNameNorm, $relScript, -strlen($relScript), strlen($relScript), $caseInsensitive) === 0
             ) {
                 return rtrim(substr($scriptNameNorm, 0, -strlen($relScript)), '/');
@@ -142,47 +143,352 @@ const PAGE_ROLE_ACCESS = [
 ];
 
 
+// Danh sách các trang đã hoàn thành phân quyền theo kho.
+const WAREHOUSE_SCOPED_STAFF_PAGES = [
+    'dashboard',
+    'inventory',
+    'receipts_raw',
+    'receipts_finished',
+    'issues_raw',
+    'issues_finished',
+    'locations',
+    'audits',
+    'transfers',
+    'defective',
+    'documents',
+    'scanner',
+    'products',
+];
 function currentUser(): ?array
 {
-    $user = $_SESSION['current_user'] ?? null;
+    $sessionUser = $_SESSION['current_user'] ?? null;
 
-    return !empty($_SESSION['authenticated']) && is_array($user) ? $user : null;
+    if (
+        empty($_SESSION['authenticated'])
+        || !is_array($sessionUser)
+    ) {
+        return null;
+    }
+
+    $id = (int) ($sessionUser['id'] ?? 0);
+
+    if ($id <= 0) {
+        return null;
+    }
+
+    static $cachedId = null;
+    static $cachedUser = null;
+
+    if ($cachedId === $id) {
+        return $cachedUser;
+    }
+
+    require_once __DIR__ . '/database.php';
+
+    try {
+
+        $pdo = Database::getConnection();
+
+        if (!$pdo instanceof PDO) {
+            throw new RuntimeException(
+                'Không kết nối được cơ sở dữ liệu.'
+            );
+        }
+
+        $stmt = $pdo->prepare(
+            'SELECT
+                u.id,
+                u.username,
+                u.fullname,
+                u.email,
+                r.code AS role,
+                r.name AS role_name,
+                u.workshop_id,
+                u.warehouse_id,
+                w.code AS warehouse_code,
+                w.name AS warehouse_name,
+                w.type AS warehouse_type
+             FROM users u
+             JOIN roles r
+                ON r.id = u.role_id
+             LEFT JOIN warehouses w
+                ON w.id = u.warehouse_id
+             WHERE u.id = ?
+               AND u.is_active = 1'
+        );
+
+        $stmt->execute([$id]);
+
+        $account = $stmt->fetch();
+
+        $cachedId = $id;
+
+        if (!$account) {
+
+            unset(
+                $_SESSION['authenticated'],
+                $_SESSION['current_user']
+            );
+
+            return null;
+        }
+
+        $account['id'] = (int) $account['id'];
+
+        $account['warehouse_id'] =
+            $account['warehouse_id'] === null
+            ? null
+            : (int) $account['warehouse_id'];
+
+        $account['workshop_id'] =
+            $account['workshop_id'] === null
+            ? null
+            : (int) $account['workshop_id'];
+
+        $cachedUser = $account;
+
+        $_SESSION['current_user'] = $account;
+
+        return $cachedUser;
+
+    } catch (Throwable $e) {
+
+        error_log(
+            '[CURRENT_USER] ' . $e->getMessage()
+        );
+
+        unset(
+            $_SESSION['authenticated'],
+            $_SESSION['current_user']
+        );
+
+        return null;
+    }
 }
 
 function hasRole(...$roles): bool
 {
     $user = currentUser();
-    if ($user === null) {
-        return false;
-    }
 
-    return in_array($user['role'], $roles, true);
+    return $user !== null
+        && in_array($user['role'], $roles, true);
 }
 
+// Lấy ID kho mà nhân viên được phân công.
+function staffWarehouseId(): ?int
+{
+    $user = currentUser();
+
+    if ($user === null) {
+        throw new DomainException(
+            'Phiên đăng nhập không hợp lệ.'
+        );
+    }
+
+    // Các vai trò khác giữ nguyên phạm vi quyền hiện tại.
+    if ($user['role'] !== ROLE_STAFF) {
+        return null;
+    }
+
+    $warehouseId = (int) (
+        $user['warehouse_id'] ?? 0
+    );
+
+    if (
+        $warehouseId <= 0
+        || empty($user['warehouse_type'])
+    ) {
+        throw new DomainException(
+            'Tài khoản chưa được phân công kho.'
+        );
+    }
+
+    return $warehouseId;
+}
+
+// Kiểm tra nhân viên có được xử lý chứng từ của kho hay không.
+function assertWarehouseAccess(int $warehouseId): void
+{
+    $scope = staffWarehouseId();
+
+    if (
+        $warehouseId <= 0
+        || (
+            $scope !== null
+            && $scope !== $warehouseId
+        )
+    ) {
+        throw new DomainException(
+            'Bạn không có quyền xử lý chứng từ của kho này.'
+        );
+    }
+}
+
+// Kiểm tra quyền truy cập chức năng.
 function canAccessPage(string $page): bool
 {
     $user = currentUser();
+
     if ($user === null) {
         return false;
     }
 
-    return in_array($user['role'], PAGE_ROLE_ACCESS[$page] ?? [], true);
+    if (
+        !in_array(
+            $user['role'],
+            PAGE_ROLE_ACCESS[$page] ?? [],
+            true
+        )
+    ) {
+        return false;
+    }
+
+    // Các vai trò không phải nhân viên kho giữ nguyên quyền.
+    if ($user['role'] !== ROLE_STAFF) {
+        return true;
+    }
+
+    // Nhân viên bắt buộc phải được phân công kho.
+    if (
+        empty($user['warehouse_id'])
+        || empty($user['warehouse_type'])
+    ) {
+        return false;
+    }
+
+    // Chặn các trang chưa hoàn thành phân quyền theo kho.
+    if (
+        !in_array(
+            $page,
+            WAREHOUSE_SCOPED_STAFF_PAGES,
+            true
+        )
+    ) {
+        return false;
+    }
+
+    // Chỉ kho nguyên liệu được nhập/xuất nguyên liệu.
+    if (
+        in_array(
+            $page,
+            ['receipts_raw', 'issues_raw'],
+            true
+        )
+    ) {
+        return $user['warehouse_type']
+            === 'RAW_MATERIAL';
+    }
+
+    // Chỉ kho thành phẩm được nhập/xuất thành phẩm.
+    if (
+        in_array(
+            $page,
+            ['receipts_finished', 'issues_finished'],
+            true
+        )
+    ) {
+        return $user['warehouse_type']
+            === 'FINISHED_GOODS';
+    }
+
+    return true;
 }
 
 function requirePageAccess(string $page): void
 {
-    if (currentUser() === null) {
+    $user = currentUser();
+
+    if ($user === null) {
         header('Location: ' . BASE_URL . '/auth/login.php');
         exit;
     }
 
-    if (!canAccessPage($page)) {
-        setFlashMessage('warning', 'Tài khoản của bạn không được cấp quyền truy cập chức năng này.');
-        header('Location: ' . BASE_URL . '/pages/dashboard/');
+    if (canAccessPage($page)) {
+        return;
+    }
+
+    if ($user['role'] === ROLE_STAFF) {
+
+        http_response_code(403);
+
+        $message = empty($user['warehouse_id'])
+            || empty($user['warehouse_type'])
+            ? 'Tài khoản chưa được phân công kho phụ trách.'
+            : 'Tài khoản không có quyền truy cập chức năng này.';
+
+        echo '<!DOCTYPE html>
+        <html lang="vi">
+        <head>
+            <meta charset="UTF-8">
+            <title>Thông báo phân quyền</title>
+            <style>
+                body {
+                    font-family: Arial, sans-serif;
+                    background: #f1f5f9;
+                    text-align: center;
+                    padding: 80px 20px;
+                }
+                .notice {
+                    background: white;
+                    padding: 40px;
+                    max-width: 600px;
+                    margin: auto;
+                    border-radius: 12px;
+                }
+                button, a {
+                    display: inline-block;
+                    background: #dc2626;
+                    color: white;
+                    padding: 12px 24px;
+                    border: none;
+                    border-radius: 6px;
+                    cursor: pointer;
+                    text-decoration: none;
+                    margin: 8px;
+                }
+                form {
+                    display: inline-block;
+                }
+            </style>
+        </head>
+        <body>
+            <div class="notice">
+                <h2 style="color: #dc2626;">
+                    Không có quyền truy cập
+                </h2>';
+
+        echo '<p>Tài khoản: <strong>'
+            . htmlspecialchars($user['username'], ENT_QUOTES, 'UTF-8')
+            . '</strong></p>';
+
+        echo '<p>'
+            . htmlspecialchars($message, ENT_QUOTES, 'UTF-8')
+            . '</p>';
+
+        if (canAccessPage('dashboard')) {
+            echo '<a href="' . BASE_URL . '/pages/dashboard/">
+                Về trang chủ
+            </a>';
+        }
+
+        echo '<form method="post" action="' . BASE_URL . '/auth/logout.php">'
+            . csrfField()
+            . '<button type="submit">Đăng xuất</button>
+            </form>';
+
+        echo '</div></body></html>';
+
         exit;
     }
-}
 
+    setFlashMessage(
+        'warning',
+        'Tài khoản của bạn không được cấp quyền truy cập chức năng này.'
+    );
+
+    header('Location: ' . BASE_URL . '/pages/dashboard/');
+    exit;
+}
 function csrfToken(): string
 {
     if (empty($_SESSION['csrf_token'])) {

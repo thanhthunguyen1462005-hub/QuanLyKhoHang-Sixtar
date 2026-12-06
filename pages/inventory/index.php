@@ -67,11 +67,40 @@ if ($pdo === null) {
     $pageError = 'Không thể kết nối cơ sở dữ liệu. Tra cứu tồn kho cần MySQL đang hoạt động.';
 } else {
     try {
-        $warehouses = $pdo->query('SELECT code, name FROM warehouses ORDER BY code')->fetchAll();
+        $staffWarehouse = staffWarehouseId();
+
+        if ($staffWarehouse !== null) {
+            $warehouseQuery = $pdo->prepare(
+                'SELECT code, name FROM warehouses WHERE id = ?'
+            );
+            $warehouseQuery->execute([$staffWarehouse]);
+            $warehouses = $warehouseQuery->fetchAll();
+
+            if (empty($warehouses)) {
+                throw new DomainException(
+                    'Không tìm thấy kho được phân công.'
+                );
+            }
+
+            $selectedWarehouse = $warehouses[0]['code'];
+        } else {
+            $warehouses = $pdo->query(
+                'SELECT code, name FROM warehouses ORDER BY code'
+            )->fetchAll();
+        }
+
         $warehouseCodes = array_column($warehouses, 'code');
-        if ($selectedWarehouse !== '' && !in_array($selectedWarehouse, $warehouseCodes, true)) {
+
+        if (
+            $selectedWarehouse !== '' &&
+            !in_array($selectedWarehouse, $warehouseCodes, true)
+        ) {
             $filterError = 'Kho được chọn không tồn tại.';
         }
+
+        $scopeSql = $staffWarehouse !== null
+            ? ' AND available_inventory.warehouse_id = :scope_total'
+            : '';
 
         $fromSql = '
             FROM inventory i
@@ -83,17 +112,30 @@ if ($pdo === null) {
             LEFT JOIN suppliers s ON s.id = l.supplier_id
             LEFT JOIN (
                 SELECT available_inventory.product_id,
-                       SUM(GREATEST(available_inventory.quantity - available_inventory.reserved_quantity, 0)) AS available_quantity
+                       SUM(GREATEST(
+                           available_inventory.quantity -
+                           available_inventory.reserved_quantity, 0
+                       )) AS available_quantity
                 FROM inventory available_inventory
-                INNER JOIN product_lots available_lot ON available_lot.id = available_inventory.lot_id
-                INNER JOIN warehouses available_warehouse ON available_warehouse.id = available_inventory.warehouse_id
+                INNER JOIN product_lots available_lot
+                    ON available_lot.id = available_inventory.lot_id
+                INNER JOIN warehouses available_warehouse
+                    ON available_warehouse.id = available_inventory.warehouse_id
                 WHERE available_lot.expiry_date >= CURDATE()
                   AND available_lot.qc_status = \'PASSED\'
-                  AND available_warehouse.is_audit_locked = 0
+                  AND available_warehouse.is_audit_locked = 0'
+            . $scopeSql . '
                 GROUP BY available_inventory.product_id
             ) product_totals ON product_totals.product_id = p.id';
+
         $conditions = [];
         $parameters = [];
+
+        if ($staffWarehouse !== null) {
+            $conditions[] = 'i.warehouse_id = :scope_inventory';
+            $parameters['scope_inventory'] = $staffWarehouse;
+            $parameters['scope_total'] = $staffWarehouse;
+        }
 
         if ($selectedWarehouse !== '') {
             $conditions[] = 'w.code = :warehouse';
@@ -230,13 +272,20 @@ if ($pdo === null) {
 }
 
 $filterParams = [];
-if ($search !== '') $filterParams['q'] = $search;
-if ($selectedWarehouse !== '') $filterParams['warehouse'] = $selectedWarehouse;
-if ($selectedProductType !== '') $filterParams['product_type'] = $selectedProductType;
-if ($selectedAlert !== '') $filterParams['alert'] = $selectedAlert;
-if ($expiryFrom !== '') $filterParams['expiry_from'] = $expiryFrom;
-if ($expiryTo !== '') $filterParams['expiry_to'] = $expiryTo;
-if ($selectedQcStatus !== '') $filterParams['qc_status'] = $selectedQcStatus;
+if ($search !== '')
+    $filterParams['q'] = $search;
+if ($selectedWarehouse !== '')
+    $filterParams['warehouse'] = $selectedWarehouse;
+if ($selectedProductType !== '')
+    $filterParams['product_type'] = $selectedProductType;
+if ($selectedAlert !== '')
+    $filterParams['alert'] = $selectedAlert;
+if ($expiryFrom !== '')
+    $filterParams['expiry_from'] = $expiryFrom;
+if ($expiryTo !== '')
+    $filterParams['expiry_to'] = $expiryTo;
+if ($selectedQcStatus !== '')
+    $filterParams['qc_status'] = $selectedQcStatus;
 $exportUrl = BASE_URL . '/pages/inventory/?' . http_build_query($filterParams + ['export' => 'csv']);
 
 include __DIR__ . '/../../includes/header.php';
@@ -257,7 +306,10 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="d-flex gap-2">
             <?php if (canAccessPage('audits')): ?>
                 <a href="<?= BASE_URL ?>/pages/audits/" class="btn btn-outline-danger btn-sm">
-                    <i class="fa-solid fa-clipboard-check me-1"></i> Phê duyệt biên bản kiểm kê (FR-15)
+                    <i class="fa-solid fa-clipboard-check me-1"></i>
+                    <?= hasRole(ROLE_DIRECTOR)
+                        ? 'Phê duyệt biên bản kiểm kê (FR-15)'
+                        : 'Kiểm kê & Cân bằng tồn kho (FR-15)' ?>
                 </a>
             <?php endif; ?>
         </div>
@@ -276,15 +328,20 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="col-md-3">
                     <label for="inventorySearch" class="form-label small fw-bold">Từ khóa tìm kiếm</label>
                     <input type="search" class="form-control form-control-sm" id="inventorySearch" name="q"
-                           value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>" maxlength="100"
-                           placeholder="SKU, tên, barcode, lô, vị trí, NCC...">
+                        value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>" maxlength="100"
+                        placeholder="SKU, tên, barcode, lô, vị trí, NCC...">
                 </div>
                 <div class="col-md-3">
                     <label for="warehouseFilter" class="form-label small fw-bold">Kho lưu trữ (FR-02)</label>
                     <select class="form-select form-select-sm" id="warehouseFilter" name="warehouse">
-                        <option value="">-- Tất cả kho --</option>
+                        <?php if (!hasRole(ROLE_STAFF)): ?>
+                            <option value="">-- Tất cả kho --</option>
+                        <?php endif; ?>
                         <?php foreach ($warehouses as $w): ?>
-                            <option value="<?= htmlspecialchars($w['code'], ENT_QUOTES, 'UTF-8') ?>" <?= $selectedWarehouse === $w['code'] ? 'selected' : '' ?>><?= htmlspecialchars($w['code'] . ' - ' . $w['name'], ENT_QUOTES, 'UTF-8') ?></option>
+                            <option value="<?= htmlspecialchars($w['code'], ENT_QUOTES, 'UTF-8') ?>"
+                                <?= $selectedWarehouse === $w['code'] ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($w['code'] . ' - ' . $w['name'], ENT_QUOTES, 'UTF-8') ?>
+                            </option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -292,40 +349,51 @@ include __DIR__ . '/../../includes/navbar.php';
                     <label for="productTypeFilter" class="form-label small fw-bold">Phân loại hàng hóa</label>
                     <select class="form-select form-select-sm" id="productTypeFilter" name="product_type">
                         <option value="">-- Tất cả chủng loại --</option>
-                        <option value="RAW" <?= $selectedProductType === 'RAW' ? 'selected' : '' ?>>Nguyên vật liệu (Raw Materials)</option>
-                        <option value="FINISHED" <?= $selectedProductType === 'FINISHED' ? 'selected' : '' ?>>Thành phẩm (Finished Goods)</option>
+                        <option value="RAW" <?= $selectedProductType === 'RAW' ? 'selected' : '' ?>>Nguyên vật liệu (Raw
+                            Materials)</option>
+                        <option value="FINISHED" <?= $selectedProductType === 'FINISHED' ? 'selected' : '' ?>>Thành phẩm
+                            (Finished Goods)</option>
                     </select>
                 </div>
                 <div class="col-md-3">
                     <label for="inventoryAlertFilter" class="form-label small fw-bold">Bộ lọc cảnh báo (FR-13)</label>
                     <select class="form-select form-select-sm" id="inventoryAlertFilter" name="alert">
                         <option value="">-- Tất cả trạng thái --</option>
-                        <option value="LOW" <?= $selectedAlert === 'LOW' ? 'selected' : '' ?>>Cảnh báo: Dưới mức tồn Min</option>
-                        <option value="EXPIRING" <?= $selectedAlert === 'EXPIRING' ? 'selected' : '' ?>>Cảnh báo: Cận hạn sử dụng (≤ 60 ngày)</option>
-                        <option value="EXPIRED" <?= $selectedAlert === 'EXPIRED' ? 'selected' : '' ?>>Cảnh báo: Đã quá hạn sử dụng</option>
-                        <option value="HIGH" <?= $selectedAlert === 'HIGH' ? 'selected' : '' ?>>Cảnh báo: Vượt mức tồn Max</option>
+                        <option value="LOW" <?= $selectedAlert === 'LOW' ? 'selected' : '' ?>>Cảnh báo: Dưới mức tồn Min
+                        </option>
+                        <option value="EXPIRING" <?= $selectedAlert === 'EXPIRING' ? 'selected' : '' ?>>Cảnh báo: Cận hạn
+                            sử dụng (≤ 60 ngày)</option>
+                        <option value="EXPIRED" <?= $selectedAlert === 'EXPIRED' ? 'selected' : '' ?>>Cảnh báo: Đã quá hạn
+                            sử dụng</option>
+                        <option value="HIGH" <?= $selectedAlert === 'HIGH' ? 'selected' : '' ?>>Cảnh báo: Vượt mức tồn Max
+                        </option>
                     </select>
                 </div>
                 <div class="col-md-3">
                     <label for="expiryFrom" class="form-label small fw-bold">Hạn sử dụng từ</label>
-                    <input type="date" class="form-control form-control-sm" id="expiryFrom" name="expiry_from" value="<?= htmlspecialchars($expiryFrom, ENT_QUOTES, 'UTF-8') ?>">
+                    <input type="date" class="form-control form-control-sm" id="expiryFrom" name="expiry_from"
+                        value="<?= htmlspecialchars($expiryFrom, ENT_QUOTES, 'UTF-8') ?>">
                 </div>
                 <div class="col-md-3">
                     <label for="expiryTo" class="form-label small fw-bold">Hạn sử dụng đến</label>
-                    <input type="date" class="form-control form-control-sm" id="expiryTo" name="expiry_to" value="<?= htmlspecialchars($expiryTo, ENT_QUOTES, 'UTF-8') ?>">
+                    <input type="date" class="form-control form-control-sm" id="expiryTo" name="expiry_to"
+                        value="<?= htmlspecialchars($expiryTo, ENT_QUOTES, 'UTF-8') ?>">
                 </div>
                 <div class="col-md-3">
                     <label for="qcStatusFilter" class="form-label small fw-bold">Trạng thái QA/QC</label>
                     <select class="form-select form-select-sm" id="qcStatusFilter" name="qc_status">
                         <option value="">-- Tất cả trạng thái QC --</option>
                         <option value="PASSED" <?= $selectedQcStatus === 'PASSED' ? 'selected' : '' ?>>Đạt</option>
-                        <option value="PENDING" <?= $selectedQcStatus === 'PENDING' ? 'selected' : '' ?>>Chờ kiểm tra</option>
-                        <option value="REJECTED" <?= $selectedQcStatus === 'REJECTED' ? 'selected' : '' ?>>Không đạt</option>
+                        <option value="PENDING" <?= $selectedQcStatus === 'PENDING' ? 'selected' : '' ?>>Chờ kiểm tra
+                        </option>
+                        <option value="REJECTED" <?= $selectedQcStatus === 'REJECTED' ? 'selected' : '' ?>>Không đạt
+                        </option>
                     </select>
                 </div>
                 <div class="col-12 d-flex flex-wrap justify-content-end gap-2 mt-3">
                     <a href="<?= BASE_URL ?>/pages/inventory/" class="btn btn-outline-secondary btn-sm">Xóa bộ lọc</a>
-                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-magnifying-glass me-1"></i>Tra cứu</button>
+                    <button type="submit" class="btn btn-primary btn-sm"><i
+                            class="fa-solid fa-magnifying-glass me-1"></i>Tra cứu</button>
                 </div>
             </div>
         </div>
@@ -336,7 +404,8 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-white">
             <div>
                 <h6 class="fw-bold mb-1">Danh sách tồn kho theo vị trí và số lô</h6>
-                <span class="small text-muted">Hiển thị <?= number_format(count($inventoryRows)) ?> / <?= number_format($totalRows) ?> dòng</span>
+                <span class="small text-muted">Hiển thị <?= number_format(count($inventoryRows)) ?> /
+                    <?= number_format($totalRows) ?> dòng</span>
             </div>
             <a href="<?= htmlspecialchars($exportUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline-success btn-sm">
                 <i class="fa-solid fa-file-csv me-1"></i>Xuất CSV
@@ -369,84 +438,111 @@ include __DIR__ . '/../../includes/navbar.php';
                         $isExpired = $daysToExpiry < 0 && (float) $item['quantity'] > 0;
                         $isExpiring = $daysToExpiry >= 0 && $daysToExpiry <= 60 && (float) $item['quantity'] > 0;
                         $alertCodes = [];
-                        if ($isLow) $alertCodes[] = 'LOW';
-                        if ($isHigh) $alertCodes[] = 'HIGH';
-                        if ($isExpiring) $alertCodes[] = 'EXPIRING';
-                        if ($isExpired) $alertCodes[] = 'EXPIRED';
-                    ?>
-                    <tr>
-                        <td>
-                            <strong class="text-dark"><?= htmlspecialchars($item['sku'], ENT_QUOTES, 'UTF-8') ?></strong>
-                            <div class="text-muted small"><i class="fa-solid fa-barcode me-1"></i><?= htmlspecialchars($item['barcode'], ENT_QUOTES, 'UTF-8') ?></div>
-                        </td>
-                        <td>
-                            <div class="fw-semibold"><?= htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8') ?></div>
-                            <small class="text-muted"><?= htmlspecialchars($item['category'], ENT_QUOTES, 'UTF-8') ?></small>
-                        </td>
-                        <td>
-                            <div class="small fw-semibold"><?= htmlspecialchars($warehouseLabel, ENT_QUOTES, 'UTF-8') ?></div>
-                            <span class="badge bg-light text-dark border">
-                                <i class="fa-solid fa-location-dot text-danger me-1"></i><code><?= htmlspecialchars($item['location_code'], ENT_QUOTES, 'UTF-8') ?></code>
-                            </span>
-                        </td>
-                        <td>
-                            <div class="badge bg-dark"><?= htmlspecialchars($item['lot_number'], ENT_QUOTES, 'UTF-8') ?></div>
-                            <div class="small text-muted mt-1">HSD: <strong><?= htmlspecialchars(date('d/m/Y', strtotime($item['expiry_date'])), ENT_QUOTES, 'UTF-8') ?></strong></div>
-                            <?php
-                            $qcStatus = $qcStatusLabels[$item['qc_status']] ?? [$item['qc_status'], 'secondary'];
-                            ?>
-                            <span class="badge text-bg-<?= htmlspecialchars($qcStatus[1], ENT_QUOTES, 'UTF-8') ?> mt-1">QC: <?= htmlspecialchars($qcStatus[0], ENT_QUOTES, 'UTF-8') ?></span>
-                            <?php if ((int) $item['is_audit_locked'] === 1): ?>
-                                <span class="badge text-bg-secondary mt-1">Kho khóa kiểm kê</span>
-                            <?php endif; ?>
-                        </td>
-                        <td>
-                            <span class="small"><?= htmlspecialchars($supplierLabel, ENT_QUOTES, 'UTF-8') ?></span>
-                        </td>
-                        <td class="text-center">
-                            <span class="fs-6 fw-bold <?= $isLow ? 'text-danger' : 'text-primary' ?>">
-                                <?= number_format((float) $item['quantity'], 3, ',', '.') ?> <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?>
-                            </span>
-                            <div class="text-muted" style="font-size: 0.72rem;">
-                                Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 3, ',', '.') ?>
-                                · Khả dụng SKU: <?= number_format((float) $item['product_available_quantity'], 3, ',', '.') ?>
-                                · Min: <?= number_format((int) $item['min_stock']) ?> | Max: <?= number_format((int) $item['max_stock']) ?>
-                                <?php if ((float) $item['reserved_quantity'] > 0): ?>
-                                    <div>Đã giữ tại vị trí: <?= number_format((float) $item['reserved_quantity'], 3, ',', '.') ?></div>
+                        if ($isLow)
+                            $alertCodes[] = 'LOW';
+                        if ($isHigh)
+                            $alertCodes[] = 'HIGH';
+                        if ($isExpiring)
+                            $alertCodes[] = 'EXPIRING';
+                        if ($isExpired)
+                            $alertCodes[] = 'EXPIRED';
+                        ?>
+                        <tr>
+                            <td>
+                                <strong
+                                    class="text-dark"><?= htmlspecialchars($item['sku'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                <div class="text-muted small"><i
+                                        class="fa-solid fa-barcode me-1"></i><?= htmlspecialchars($item['barcode'], ENT_QUOTES, 'UTF-8') ?>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="fw-semibold"><?= htmlspecialchars($item['name'], ENT_QUOTES, 'UTF-8') ?></div>
+                                <small
+                                    class="text-muted"><?= htmlspecialchars($item['category'], ENT_QUOTES, 'UTF-8') ?></small>
+                            </td>
+                            <td>
+                                <div class="small fw-semibold"><?= htmlspecialchars($warehouseLabel, ENT_QUOTES, 'UTF-8') ?>
+                                </div>
+                                <span class="badge bg-light text-dark border">
+                                    <i
+                                        class="fa-solid fa-location-dot text-danger me-1"></i><code><?= htmlspecialchars($item['location_code'], ENT_QUOTES, 'UTF-8') ?></code>
+                                </span>
+                            </td>
+                            <td>
+                                <div class="badge bg-dark"><?= htmlspecialchars($item['lot_number'], ENT_QUOTES, 'UTF-8') ?>
+                                </div>
+                                <div class="small text-muted mt-1">HSD:
+                                    <strong><?= htmlspecialchars(date('d/m/Y', strtotime($item['expiry_date'])), ENT_QUOTES, 'UTF-8') ?></strong>
+                                </div>
+                                <?php
+                                $qcStatus = $qcStatusLabels[$item['qc_status']] ?? [$item['qc_status'], 'secondary'];
+                                ?>
+                                <span
+                                    class="badge text-bg-<?= htmlspecialchars($qcStatus[1], ENT_QUOTES, 'UTF-8') ?> mt-1">QC:
+                                    <?= htmlspecialchars($qcStatus[0], ENT_QUOTES, 'UTF-8') ?></span>
+                                <?php if ((int) $item['is_audit_locked'] === 1): ?>
+                                    <span class="badge text-bg-secondary mt-1">Kho khóa kiểm kê</span>
                                 <?php endif; ?>
-                            </div>
-                        </td>
-                        <td>
-                            <?php if ($isLow): ?>
-                                <span class="badge bg-danger mb-1 d-block">Dưới mức Min</span>
-                            <?php endif; ?>
-                            <?php if ($isHigh): ?>
-                                <span class="badge bg-danger mb-1 d-block">Vượt mức Max</span>
-                            <?php endif; ?>
-                            <?php if ($isExpiring): ?>
-                                <span class="badge bg-warning text-dark mb-1 d-block">Cận hạn (<?= $daysToExpiry ?> ngày)</span>
-                            <?php endif; ?>
-                            <?php if ($isExpired): ?>
-                                <span class="badge bg-danger mb-1 d-block">Đã quá hạn (<?= abs($daysToExpiry) ?> ngày)</span>
-                            <?php endif; ?>
-                            <?php if (!$alertCodes): ?>
-                                <span class="badge bg-success-subtle text-success">An toàn</span>
-                            <?php endif; ?>
-                        </td>
-                        <td class="text-end">
-                            <div class="btn-group btn-group-sm">
-                                <?php $issuePage = $productType === 'FINISHED' ? 'issues_finished' : 'issues_raw'; ?>
-                                <?php if (canAccessPage($issuePage)): ?>
-                                    <a href="<?= BASE_URL ?>/pages/issues/?type=<?= $productType === 'FINISHED' ? 'finished' : 'raw' ?>&auto_lot=<?= rawurlencode($item['lot_number']) ?>" class="btn btn-light border" title="Xuất kho">
-                                        <i class="fa-solid fa-share-from-square text-warning"></i>
-                                    </a>
+                            </td>
+                            <td>
+                                <span class="small"><?= htmlspecialchars($supplierLabel, ENT_QUOTES, 'UTF-8') ?></span>
+                            </td>
+                            <td class="text-center">
+                                <span class="fs-6 fw-bold <?= $isLow ? 'text-danger' : 'text-primary' ?>">
+                                    <?= number_format((float) $item['quantity'], 3, ',', '.') ?>
+                                    <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?>
+                                </span>
+                                <div class="text-muted" style="font-size: 0.72rem;">
+                                    Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 3, ',', '.') ?>
+                                    · Khả dụng SKU:
+                                    <?= number_format((float) $item['product_available_quantity'], 3, ',', '.') ?>
+                                    · Min: <?= number_format((int) $item['min_stock']) ?> | Max:
+                                    <?= number_format((int) $item['max_stock']) ?>
+                                    <?php if ((float) $item['reserved_quantity'] > 0): ?>
+                                        <div>Đã giữ tại vị trí:
+                                            <?= number_format((float) $item['reserved_quantity'], 3, ',', '.') ?>
+                                        </div>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                            <td>
+                                <?php if ($isLow): ?>
+                                    <span class="badge bg-danger mb-1 d-block">Dưới mức Min</span>
                                 <?php endif; ?>
-                            </div>
-                        </td>
-                    </tr>
+                                <?php if ($isHigh): ?>
+                                    <span class="badge bg-danger mb-1 d-block">Vượt mức Max</span>
+                                <?php endif; ?>
+                                <?php if ($isExpiring): ?>
+                                    <span class="badge bg-warning text-dark mb-1 d-block">Cận hạn (<?= $daysToExpiry ?>
+                                        ngày)</span>
+                                <?php endif; ?>
+                                <?php if ($isExpired): ?>
+                                    <span class="badge bg-danger mb-1 d-block">Đã quá hạn (<?= abs($daysToExpiry) ?>
+                                        ngày)</span>
+                                <?php endif; ?>
+                                <?php if (!$alertCodes): ?>
+                                    <span class="badge bg-success-subtle text-success">An toàn</span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="text-end">
+                                <div class="btn-group btn-group-sm">
+                                    <?php $issuePage = $productType === 'FINISHED' ? 'issues_finished' : 'issues_raw'; ?>
+                                    <?php if (canAccessPage($issuePage)): ?>
+                                        <a href="<?= BASE_URL ?>/pages/issues/?type=<?= $productType === 'FINISHED' ? 'finished' : 'raw' ?>&auto_lot=<?= rawurlencode($item['lot_number']) ?>"
+                                            class="btn btn-light border" title="Xuất kho">
+                                            <i class="fa-solid fa-share-from-square text-warning"></i>
+                                        </a>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        </tr>
                     <?php endforeach; ?>
                     <?php if ($inventoryRows === []): ?>
-                        <tr><td colspan="8" class="text-center text-muted py-4"><?= $pageError === '' ? 'Không tìm thấy tồn kho phù hợp với bộ lọc.' : 'Không thể tải dữ liệu tồn kho.' ?></td></tr>
+                        <tr>
+                            <td colspan="8" class="text-center text-muted py-4">
+                                <?= $pageError === '' ? 'Không tìm thấy tồn kho phù hợp với bộ lọc.' : 'Không thể tải dữ liệu tồn kho.' ?>
+                            </td>
+                        </tr>
                     <?php endif; ?>
                 </tbody>
             </table>
@@ -461,11 +557,15 @@ include __DIR__ . '/../../includes/navbar.php';
                 };
                 ?>
                 <li class="page-item <?= $page <= 1 ? 'disabled' : '' ?>">
-                    <a class="page-link" href="<?= htmlspecialchars($pageLink(max(1, $page - 1)), ENT_QUOTES, 'UTF-8') ?>" aria-label="Trang trước">Trước</a>
+                    <a class="page-link" href="<?= htmlspecialchars($pageLink(max(1, $page - 1)), ENT_QUOTES, 'UTF-8') ?>"
+                        aria-label="Trang trước">Trước</a>
                 </li>
-                <li class="page-item disabled"><span class="page-link">Trang <?= number_format($page) ?> / <?= number_format($totalPages) ?></span></li>
+                <li class="page-item disabled"><span class="page-link">Trang <?= number_format($page) ?> /
+                        <?= number_format($totalPages) ?></span></li>
                 <li class="page-item <?= $page >= $totalPages ? 'disabled' : '' ?>">
-                    <a class="page-link" href="<?= htmlspecialchars($pageLink(min($totalPages, $page + 1)), ENT_QUOTES, 'UTF-8') ?>" aria-label="Trang sau">Sau</a>
+                    <a class="page-link"
+                        href="<?= htmlspecialchars($pageLink(min($totalPages, $page + 1)), ENT_QUOTES, 'UTF-8') ?>"
+                        aria-label="Trang sau">Sau</a>
                 </li>
             </ul>
         </nav>

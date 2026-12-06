@@ -9,7 +9,17 @@ require_once __DIR__ . '/../../config/database.php';
 requirePageAccess('locations');
 
 $pdo = Database::getConnection();
-$selectedWhCode = trim((string) ($_GET['warehouse'] ?? ''));
+$staffWarehouse = staffWarehouseId();
+
+$selectedWhCode = trim(
+    is_string($_GET['warehouse'] ?? null)
+        ? $_GET['warehouse']
+        : ''
+);
+
+if ($staffWarehouse !== null) {
+    $selectedWhCode = currentUser()['warehouse_code'];
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $flashType = 'warning';
@@ -37,7 +47,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new DomainException('Vui lòng nhập đầy đủ Kho, Dãy, Kệ, Tầng, Ô và tải trọng hợp lệ.');
                 }
 
-                $whStmt = $pdo->prepare('SELECT code FROM warehouses WHERE id = ?');
+                                assertWarehouseAccess((int) $warehouseId);
+
+                if ($zoneId !== null) {
+
+                    if ($zoneId === false || $zoneId <= 0) {
+                        throw new DomainException(
+                            'Khu vực lưu trữ không hợp lệ.'
+                        );
+                    }
+
+                    $zoneCheck = $pdo->prepare(
+                        'SELECT id FROM warehouse_zones
+                         WHERE id = ?
+                           AND warehouse_id = ?'
+                    );
+
+                    $zoneCheck->execute([
+                        $zoneId,
+                        $warehouseId,
+                    ]);
+
+                    if (!$zoneCheck->fetchColumn()) {
+                        throw new DomainException(
+                            'Khu vực không thuộc kho đã chọn.'
+                        );
+                    }
+                }
+
+                $whStmt = $pdo->prepare(
+                    'SELECT code FROM warehouses WHERE id = ?'
+                );
                 $whStmt->execute([$warehouseId]);
                 $whCode = $whStmt->fetchColumn();
                 if (!$whCode) {
@@ -64,12 +104,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new DomainException('Vị trí không hợp lệ.');
                 }
                 $pdo->beginTransaction();
-                $curStmt = $pdo->prepare('SELECT location_code, status, is_occupied FROM warehouse_locations WHERE id = ? FOR UPDATE');
+                                $curStmt = $pdo->prepare(
+                    'SELECT warehouse_id,
+                            location_code,
+                            status,
+                            is_occupied
+                     FROM warehouse_locations
+                     WHERE id = ?
+                     FOR UPDATE'
+                );
                 $curStmt->execute([$locId]);
                 $loc = $curStmt->fetch();
                 if (!$loc) {
                     throw new DomainException('Không tìm thấy vị trí.');
                 }
+                                assertWarehouseAccess(
+                    (int) $loc['warehouse_id']
+                );
+
                 $newStatus = (int) $loc['status'] === 1 ? 0 : 1;
                 if ($newStatus === 0 && (int) $loc['is_occupied'] === 1) {
                     throw new DomainException('Vị trí đang chứa hàng, vui lòng chuyển hàng sang ô khác trước khi bảo trì.');
@@ -92,9 +144,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $invStmt = $pdo->prepare('SELECT * FROM inventory WHERE id = ? FOR UPDATE');
                 $invStmt->execute([$invId]);
                 $inv = $invStmt->fetch();
-                if (!$inv) {
-                    throw new DomainException('Không tìm thấy dòng tồn kho cần chuyển.');
+                                if (!$inv) {
+                    throw new DomainException(
+                        'Không tìm thấy dòng tồn kho cần chuyển.'
+                    );
                 }
+
+                assertWarehouseAccess(
+                    (int) $inv['warehouse_id']
+                );
                 if ((int) $inv['location_id'] === $toLocationId) {
                     throw new DomainException('Vị trí đích phải khác vị trí hiện tại.');
                 }
@@ -151,9 +209,41 @@ $locations = [];
 $stockItems = [];
 
 if ($pdo !== null) {
-    $warehouses = $pdo->query('SELECT id, code, name, type FROM warehouses ORDER BY code')->fetchAll();
-    $zones = $pdo->query('SELECT id, warehouse_id, zone_code, zone_name FROM warehouse_zones ORDER BY zone_code')->fetchAll();
+        if ($staffWarehouse !== null) {
 
+        $warehouseQuery = $pdo->prepare(
+            'SELECT id, code, name, type
+             FROM warehouses
+             WHERE id = ?'
+        );
+
+        $warehouseQuery->execute([$staffWarehouse]);
+        $warehouses = $warehouseQuery->fetchAll();
+
+        $zoneQuery = $pdo->prepare(
+            'SELECT id, warehouse_id, zone_code, zone_name
+             FROM warehouse_zones
+             WHERE warehouse_id = ?
+             ORDER BY zone_code'
+        );
+
+        $zoneQuery->execute([$staffWarehouse]);
+        $zones = $zoneQuery->fetchAll();
+
+    } else {
+
+        $warehouses = $pdo->query(
+            'SELECT id, code, name, type
+             FROM warehouses
+             ORDER BY code'
+        )->fetchAll();
+
+        $zones = $pdo->query(
+            'SELECT id, warehouse_id, zone_code, zone_name
+             FROM warehouse_zones
+             ORDER BY zone_code'
+        )->fetchAll();
+    }
     $sql = 'SELECT wl.*, w.code AS warehouse_code, w.name AS warehouse_name, z.zone_name,
                    COALESCE(SUM(i.quantity), 0) AS total_qty,
                    COUNT(DISTINCT CASE WHEN i.quantity > 0 THEN i.lot_id END) AS lot_count
@@ -218,7 +308,9 @@ include __DIR__ . '/../../includes/navbar.php';
             <div style="min-width: 280px;">
                 <label class="form-label small fw-bold">Lọc theo Kho</label>
                 <select name="warehouse" class="form-select form-select-sm" onchange="this.form.submit()">
-                    <option value="">-- Tất cả 11 Kho --</option>
+                    <?php if (!hasRole(ROLE_STAFF)): ?>
+                        <option value="">-- Tất cả 11 Kho --</option>
+                    <?php endif; ?>
                     <?php foreach ($warehouses as $w): ?>
                         <option value="<?= wmsEsc($w['code']) ?>" <?= $selectedWhCode === $w['code'] ? 'selected' : '' ?>>
                             <?= wmsEsc($w['code'] . ' - ' . $w['name']) ?>
@@ -226,7 +318,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <?php endforeach; ?>
                 </select>
             </div>
-            <?php if ($selectedWhCode !== ''): ?>
+            <?php if (!hasRole(ROLE_STAFF) && $selectedWhCode !== ''): ?>
                 <a href="<?= BASE_URL ?>/pages/locations/" class="btn btn-sm btn-outline-secondary">Xem tất cả kho</a>
             <?php endif; ?>
         </div>

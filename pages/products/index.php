@@ -9,6 +9,7 @@ requirePageAccess('products');
 
 $pdo = Database::getConnection();
 $canManage = hasRole(ROLE_MANAGER);
+$staffWarehouse = staffWarehouseId();
 $tab = ($_GET['tab'] ?? 'products') === 'lots' ? 'lots' : 'products';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -40,11 +41,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $salePrice = (float) ($_POST['sale_price'] ?? 0);
                 $status = $_POST['status'] ?? 'ACTIVE';
 
-                if ($sku === '' || $barcode === '' || $name === '' || !$categoryId || $unit === ''
+                if (
+                    $sku === '' || $barcode === '' || $name === '' || !$categoryId || $unit === ''
                     || !in_array($type, ['RAW_MATERIAL', 'FINISHED_GOODS'], true)
                     || $minStock === false || $minStock < 0 || $maxStock === false || $maxStock < $minStock
                     || $costPrice < 0 || $salePrice < 0
-                    || !in_array($status, ['ACTIVE', 'DISCONTINUED'], true)) {
+                    || !in_array($status, ['ACTIVE', 'DISCONTINUED'], true)
+                ) {
                     throw new DomainException('Thông tin hàng hóa không hợp lệ (kiểm tra SKU, Barcode, định mức Min ≤ Max, đơn giá ≥ 0).');
                 }
 
@@ -135,34 +138,101 @@ if ($pdo !== null) {
     $categories = $pdo->query('SELECT id, name, type FROM categories ORDER BY name')->fetchAll();
     $suppliers = $pdo->query('SELECT id, code, name FROM suppliers ORDER BY name')->fetchAll();
 
-    $pSql = 'SELECT p.*, c.name AS category_name, COALESCE(SUM(i.quantity), 0) AS total_stock
-             FROM products p
-             INNER JOIN categories c ON c.id = p.category_id
-             LEFT JOIN inventory i ON i.product_id = p.id';
+    // Danh sách hàng hóa theo phạm vi kho.
+    $pSql = '
+    SELECT p.*,
+           c.name AS category_name,
+           COALESCE(SUM(i.quantity), 0) AS total_stock
+    FROM products p
+    INNER JOIN categories c ON c.id = p.category_id
+';
+
     $pParams = [];
-    if ($search !== '') {
-        $pSql .= ' WHERE p.sku LIKE ? OR p.barcode LIKE ? OR p.name LIKE ?';
-        $like = '%' . $search . '%';
-        $pParams = [$like, $like, $like];
+
+    if ($staffWarehouse !== null) {
+        $pSql .= '
+        INNER JOIN inventory i
+            ON i.product_id = p.id
+           AND i.warehouse_id = ?
+    ';
+
+        $pParams[] = $staffWarehouse;
+    } else {
+        $pSql .= '
+        LEFT JOIN inventory i ON i.product_id = p.id
+    ';
     }
+
+    if ($search !== '') {
+        $pSql .= '
+        WHERE (
+            p.sku LIKE ?
+            OR p.barcode LIKE ?
+            OR p.name LIKE ?
+        )
+    ';
+
+        $like = '%' . $search . '%';
+
+        $pParams[] = $like;
+        $pParams[] = $like;
+        $pParams[] = $like;
+    }
+
     $pSql .= ' GROUP BY p.id ORDER BY p.type, p.sku';
+
     $pStmt = $pdo->prepare($pSql);
     $pStmt->execute($pParams);
     $products = $pStmt->fetchAll();
 
-    $lSql = 'SELECT l.*, p.sku, p.name AS product_name, p.unit, s.name AS supplier_name,
-                    COALESCE(SUM(i.quantity), 0) AS lot_stock
-             FROM product_lots l
-             INNER JOIN products p ON p.id = l.product_id
-             LEFT JOIN suppliers s ON s.id = l.supplier_id
-             LEFT JOIN inventory i ON i.lot_id = l.id';
+
+    // Danh sách số lô theo phạm vi kho.
+    $lSql = '
+    SELECT l.*,
+           p.sku,
+           p.name AS product_name,
+           p.unit,
+           s.name AS supplier_name,
+           COALESCE(SUM(i.quantity), 0) AS lot_stock
+    FROM product_lots l
+    INNER JOIN products p ON p.id = l.product_id
+    LEFT JOIN suppliers s ON s.id = l.supplier_id
+';
+
     $lParams = [];
-    if ($search !== '') {
-        $lSql .= ' WHERE l.lot_number LIKE ? OR p.sku LIKE ? OR p.name LIKE ?';
-        $like = '%' . $search . '%';
-        $lParams = [$like, $like, $like];
+
+    if ($staffWarehouse !== null) {
+        $lSql .= '
+        INNER JOIN inventory i
+            ON i.lot_id = l.id
+           AND i.warehouse_id = ?
+    ';
+
+        $lParams[] = $staffWarehouse;
+    } else {
+        $lSql .= '
+        LEFT JOIN inventory i ON i.lot_id = l.id
+    ';
     }
+
+    if ($search !== '') {
+        $lSql .= '
+        WHERE (
+            l.lot_number LIKE ?
+            OR p.sku LIKE ?
+            OR p.name LIKE ?
+        )
+    ';
+
+        $like = '%' . $search . '%';
+
+        $lParams[] = $like;
+        $lParams[] = $like;
+        $lParams[] = $like;
+    }
+
     $lSql .= ' GROUP BY l.id ORDER BY l.expiry_date ASC, l.id DESC';
+
     $lStmt = $pdo->prepare($lSql);
     $lStmt->execute($lParams);
     $lots = $lStmt->fetchAll();
@@ -176,12 +246,15 @@ include __DIR__ . '/../../includes/navbar.php';
 <div class="page-container">
     <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-3 bg-white p-3 rounded-3 border">
         <div>
-            <h4 class="fw-bold mb-1 text-dark"><i class="fa-solid fa-barcode text-primary me-2"></i>Quản Lý Hàng Hóa & Số Lô (FR-03)</h4>
-            <div class="text-muted small">Quản lý SKU, Barcode/QR, đơn vị tính, định mức Min/Max, đơn giá và thông tin Lô sản xuất / Hạn sử dụng (FEFO).</div>
+            <h4 class="fw-bold mb-1 text-dark"><i class="fa-solid fa-barcode text-primary me-2"></i>Quản Lý Hàng Hóa &
+                Số Lô (FR-03)</h4>
+            <div class="text-muted small">Quản lý SKU, Barcode/QR, đơn vị tính, định mức Min/Max, đơn giá và thông tin
+                Lô sản xuất / Hạn sử dụng (FEFO).</div>
         </div>
         <?php if ($canManage): ?>
             <div class="d-flex gap-2">
-                <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#productModal" onclick="openCreateProduct()">
+                <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#productModal"
+                    onclick="openCreateProduct()">
                     <i class="fa-solid fa-plus me-1"></i> Thêm Hàng Hóa
                 </button>
                 <button class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#lotModal">
@@ -201,19 +274,22 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
         <ul class="nav nav-pills">
             <li class="nav-item">
-                <a class="nav-link <?= $tab === 'products' ? 'active' : '' ?>" href="?tab=products<?= $search !== '' ? '&q=' . urlencode($search) : '' ?>">
+                <a class="nav-link <?= $tab === 'products' ? 'active' : '' ?>"
+                    href="?tab=products<?= $search !== '' ? '&q=' . urlencode($search) : '' ?>">
                     Danh mục Hàng hóa (<?= count($products) ?>)
                 </a>
             </li>
             <li class="nav-item">
-                <a class="nav-link <?= $tab === 'lots' ? 'active' : '' ?>" href="?tab=lots<?= $search !== '' ? '&q=' . urlencode($search) : '' ?>">
+                <a class="nav-link <?= $tab === 'lots' ? 'active' : '' ?>"
+                    href="?tab=lots<?= $search !== '' ? '&q=' . urlencode($search) : '' ?>">
                     Quản lý Số Lô &amp; HSD (<?= count($lots) ?>)
                 </a>
             </li>
         </ul>
         <form method="get" class="d-flex gap-2">
             <input type="hidden" name="tab" value="<?= wmsEsc($tab) ?>">
-            <input type="search" name="q" class="form-control form-control-sm" value="<?= wmsEsc($search) ?>" placeholder="Tìm SKU, Barcode, Số lô...">
+            <input type="search" name="q" class="form-control form-control-sm" value="<?= wmsEsc($search) ?>"
+                placeholder="Tìm SKU, Barcode, Số lô...">
             <button class="btn btn-sm btn-outline-secondary" type="submit">Tìm</button>
         </form>
     </div>
@@ -228,10 +304,15 @@ include __DIR__ . '/../../includes/navbar.php';
                             <th>Tên hàng hóa</th>
                             <th>Phân loại</th>
                             <th>ĐVT</th>
-                            <th class="text-center">Tồn tổng / Định mức</th>
+                            <th class="text-center">
+                                <?= $staffWarehouse !== null
+                                    ? 'Tồn tại kho / Định mức'
+                                    : 'Tồn tổng / Định mức' ?>
+                            </th>
                             <th class="text-end">Giá vốn</th>
                             <th>Trạng thái</th>
-                            <?php if ($canManage): ?><th class="text-end">Thao tác</th><?php endif; ?>
+                            <?php if ($canManage): ?>
+                                <th class="text-end">Thao tác</th><?php endif; ?>
                         </tr>
                     </thead>
                     <tbody>
@@ -252,21 +333,25 @@ include __DIR__ . '/../../includes/navbar.php';
                                 </td>
                                 <td><?= wmsEsc($p['unit']) ?></td>
                                 <td class="text-center">
-                                    <span class="fw-bold <?= (int) $p['total_stock'] < (int) $p['min_stock'] ? 'text-danger' : 'text-primary' ?>">
+                                    <span
+                                        class="fw-bold <?= (int) $p['total_stock'] < (int) $p['min_stock'] ? 'text-danger' : 'text-primary' ?>">
                                         <?= number_format((int) $p['total_stock']) ?>
                                     </span>
-                                    <div class="small text-muted">Min: <?= number_format((int) $p['min_stock']) ?> / Max: <?= number_format((int) $p['max_stock']) ?></div>
+                                    <div class="small text-muted">Min: <?= number_format((int) $p['min_stock']) ?> / Max:
+                                        <?= number_format((int) $p['max_stock']) ?>
+                                    </div>
                                 </td>
                                 <td class="text-end"><?= formatCurrency((float) $p['cost_price']) ?></td>
                                 <td>
-                                    <span class="badge <?= $p['status'] === 'ACTIVE' ? 'bg-success-subtle text-success' : 'bg-secondary' ?>">
+                                    <span
+                                        class="badge <?= $p['status'] === 'ACTIVE' ? 'bg-success-subtle text-success' : 'bg-secondary' ?>">
                                         <?= $p['status'] === 'ACTIVE' ? 'Đang dùng' : 'Ngưng dùng' ?>
                                     </span>
                                 </td>
                                 <?php if ($canManage): ?>
                                     <td class="text-end">
                                         <button type="button" class="btn btn-sm btn-light border"
-                                                onclick='openEditProduct(<?= json_encode($p, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>)'>
+                                            onclick='openEditProduct(<?= json_encode($p, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>)'>
                                             <i class="fa-solid fa-pen"></i>
                                         </button>
                                     </td>
@@ -274,7 +359,9 @@ include __DIR__ . '/../../includes/navbar.php';
                             </tr>
                         <?php endforeach; ?>
                         <?php if ($products === []): ?>
-                            <tr><td colspan="8" class="text-center text-muted py-4">Không tìm thấy hàng hóa phù hợp.</td></tr>
+                            <tr>
+                                <td colspan="8" class="text-center text-muted py-4">Không tìm thấy hàng hóa phù hợp.</td>
+                            </tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
@@ -293,13 +380,17 @@ include __DIR__ . '/../../includes/navbar.php';
                             <th>Hạn sử dụng (FEFO)</th>
                             <th class="text-end">Đơn giá gốc</th>
                             <th>Trạng thái QC</th>
-                            <th class="text-end">Tồn hiện tại</th>
+                            <th class="text-end">
+                                <?= $staffWarehouse !== null
+                                    ? 'Tồn tại kho'
+                                    : 'Tồn hiện tại' ?>
+                            </th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php foreach ($lots as $lot):
                             $daysLeft = (int) (new DateTimeImmutable('today'))->diff(new DateTimeImmutable($lot['expiry_date']))->format('%r%a');
-                        ?>
+                            ?>
                             <tr>
                                 <td><code class="fw-bold"><?= wmsEsc($lot['lot_number']) ?></code></td>
                                 <td>
@@ -309,10 +400,13 @@ include __DIR__ . '/../../includes/navbar.php';
                                 <td class="small"><?= wmsEsc($lot['supplier_name'] ?? 'Sản xuất nội bộ') ?></td>
                                 <td class="small"><?= formatDate($lot['mfg_date']) ?></td>
                                 <td>
-                                    <strong class="<?= $daysLeft < 0 ? 'text-danger' : ($daysLeft <= 60 ? 'text-warning' : 'text-dark') ?>">
+                                    <strong
+                                        class="<?= $daysLeft < 0 ? 'text-danger' : ($daysLeft <= 60 ? 'text-warning' : 'text-dark') ?>">
                                         <?= formatDate($lot['expiry_date']) ?>
                                     </strong>
-                                    <div class="small text-muted"><?= $daysLeft < 0 ? 'Quá hạn ' . abs($daysLeft) . ' ngày' : 'Còn ' . $daysLeft . ' ngày' ?></div>
+                                    <div class="small text-muted">
+                                        <?= $daysLeft < 0 ? 'Quá hạn ' . abs($daysLeft) . ' ngày' : 'Còn ' . $daysLeft . ' ngày' ?>
+                                    </div>
                                 </td>
                                 <td class="text-end"><?= formatCurrency((float) $lot['unit_cost']) ?></td>
                                 <td>
@@ -322,11 +416,15 @@ include __DIR__ . '/../../includes/navbar.php';
                                     ?>
                                     <span class="badge <?= $qcBadge ?>"><?= $qcText ?></span>
                                 </td>
-                                <td class="text-end fw-bold"><?= number_format((int) $lot['lot_stock']) ?> <?= wmsEsc($lot['unit']) ?></td>
+                                <td class="text-end fw-bold"><?= number_format((int) $lot['lot_stock']) ?>
+                                    <?= wmsEsc($lot['unit']) ?>
+                                </td>
                             </tr>
                         <?php endforeach; ?>
                         <?php if ($lots === []): ?>
-                            <tr><td colspan="8" class="text-center text-muted py-4">Chưa có lô hàng nào.</td></tr>
+                            <tr>
+                                <td colspan="8" class="text-center text-muted py-4">Chưa có lô hàng nào.</td>
+                            </tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
@@ -336,137 +434,161 @@ include __DIR__ . '/../../includes/navbar.php';
 </div>
 
 <?php if ($canManage): ?>
-<!-- Modal Hàng hóa -->
-<div class="modal fade" id="productModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-lg">
-        <div class="modal-content">
-            <form method="post">
-                <?= csrfField() ?>
-                <input type="hidden" name="action" id="pAction" value="create_product">
-                <input type="hidden" name="product_id" id="pId" value="">
-                <input type="hidden" name="redirect_tab" value="products">
-                <div class="modal-header">
-                    <h5 class="modal-title fw-bold" id="productModalTitle">Thêm Hàng Hóa Mới</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <div class="row g-3">
-                        <div class="col-md-4"><label class="form-label small fw-bold">Mã SKU *</label><input type="text" name="sku" id="pSku" class="form-control form-control-sm" required></div>
-                        <div class="col-md-4"><label class="form-label small fw-bold">Barcode / QR *</label><input type="text" name="barcode" id="pBarcode" class="form-control form-control-sm" required></div>
-                        <div class="col-md-4"><label class="form-label small fw-bold">Đơn vị tính *</label><input type="text" name="unit" id="pUnit" class="form-control form-control-sm" placeholder="Kg, Cái, Thùng..." required></div>
-                        <div class="col-md-8"><label class="form-label small fw-bold">Tên hàng hóa *</label><input type="text" name="name" id="pName" class="form-control form-control-sm" required></div>
-                        <div class="col-md-4">
-                            <label class="form-label small fw-bold">Loại *</label>
-                            <select name="type" id="pType" class="form-select form-select-sm" required>
-                                <option value="RAW_MATERIAL">Nguyên vật liệu</option>
-                                <option value="FINISHED_GOODS">Thành phẩm</option>
-                            </select>
-                        </div>
-                        <div class="col-md-6">
-                            <label class="form-label small fw-bold">Danh mục *</label>
-                            <select name="category_id" id="pCategory" class="form-select form-select-sm" required>
-                                <?php foreach ($categories as $c): ?>
-                                    <option value="<?= (int) $c['id'] ?>"><?= wmsEsc($c['name']) ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-3"><label class="form-label small fw-bold">Tồn tối thiểu (Min)</label><input type="number" name="min_stock" id="pMin" class="form-control form-control-sm" value="50" min="0" required></div>
-                        <div class="col-md-3"><label class="form-label small fw-bold">Tồn tối đa (Max)</label><input type="number" name="max_stock" id="pMax" class="form-control form-control-sm" value="5000" min="1" required></div>
-                        <div class="col-md-4"><label class="form-label small fw-bold">Giá vốn (₫)</label><input type="number" step="0.01" name="cost_price" id="pCost" class="form-control form-control-sm" value="0" min="0"></div>
-                        <div class="col-md-4"><label class="form-label small fw-bold">Giá bán (₫)</label><input type="number" step="0.01" name="sale_price" id="pSale" class="form-control form-control-sm" value="0" min="0"></div>
-                        <div class="col-md-4">
-                            <label class="form-label small fw-bold">Trạng thái</label>
-                            <select name="status" id="pStatus" class="form-select form-select-sm">
-                                <option value="ACTIVE">Đang sử dụng</option>
-                                <option value="DISCONTINUED">Ngưng sử dụng</option>
-                            </select>
+    <!-- Modal Hàng hóa -->
+    <div class="modal fade" id="productModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <form method="post">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" id="pAction" value="create_product">
+                    <input type="hidden" name="product_id" id="pId" value="">
+                    <input type="hidden" name="redirect_tab" value="products">
+                    <div class="modal-header">
+                        <h5 class="modal-title fw-bold" id="productModalTitle">Thêm Hàng Hóa Mới</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="row g-3">
+                            <div class="col-md-4"><label class="form-label small fw-bold">Mã SKU *</label><input type="text"
+                                    name="sku" id="pSku" class="form-control form-control-sm" required></div>
+                            <div class="col-md-4"><label class="form-label small fw-bold">Barcode / QR *</label><input
+                                    type="text" name="barcode" id="pBarcode" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-md-4"><label class="form-label small fw-bold">Đơn vị tính *</label><input
+                                    type="text" name="unit" id="pUnit" class="form-control form-control-sm"
+                                    placeholder="Kg, Cái, Thùng..." required></div>
+                            <div class="col-md-8"><label class="form-label small fw-bold">Tên hàng hóa *</label><input
+                                    type="text" name="name" id="pName" class="form-control form-control-sm" required></div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-bold">Loại *</label>
+                                <select name="type" id="pType" class="form-select form-select-sm" required>
+                                    <option value="RAW_MATERIAL">Nguyên vật liệu</option>
+                                    <option value="FINISHED_GOODS">Thành phẩm</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small fw-bold">Danh mục *</label>
+                                <select name="category_id" id="pCategory" class="form-select form-select-sm" required>
+                                    <?php foreach ($categories as $c): ?>
+                                        <option value="<?= (int) $c['id'] ?>"><?= wmsEsc($c['name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-3"><label class="form-label small fw-bold">Tồn tối thiểu (Min)</label><input
+                                    type="number" name="min_stock" id="pMin" class="form-control form-control-sm" value="50"
+                                    min="0" required></div>
+                            <div class="col-md-3"><label class="form-label small fw-bold">Tồn tối đa (Max)</label><input
+                                    type="number" name="max_stock" id="pMax" class="form-control form-control-sm"
+                                    value="5000" min="1" required></div>
+                            <div class="col-md-4"><label class="form-label small fw-bold">Giá vốn (₫)</label><input
+                                    type="number" step="0.01" name="cost_price" id="pCost"
+                                    class="form-control form-control-sm" value="0" min="0"></div>
+                            <div class="col-md-4"><label class="form-label small fw-bold">Giá bán (₫)</label><input
+                                    type="number" step="0.01" name="sale_price" id="pSale"
+                                    class="form-control form-control-sm" value="0" min="0"></div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-bold">Trạng thái</label>
+                                <select name="status" id="pStatus" class="form-select form-select-sm">
+                                    <option value="ACTIVE">Đang sử dụng</option>
+                                    <option value="DISCONTINUED">Ngưng sử dụng</option>
+                                </select>
+                            </div>
                         </div>
                     </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-light border btn-sm" data-bs-dismiss="modal">Đóng</button>
-                    <button type="submit" class="btn btn-primary btn-sm">Lưu hàng hóa</button>
-                </div>
-            </form>
-        </div>
-    </div>
-</div>
-
-<!-- Modal Tạo Lô -->
-<div class="modal fade" id="lotModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <form method="post">
-                <?= csrfField() ?>
-                <input type="hidden" name="action" value="create_lot">
-                <input type="hidden" name="redirect_tab" value="lots">
-                <div class="modal-header">
-                    <h5 class="modal-title fw-bold">Tạo Số Lô Mới</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <div class="row g-3">
-                        <div class="col-12">
-                            <label class="form-label small fw-bold">Mặt hàng *</label>
-                            <select name="product_id" class="form-select form-select-sm" required>
-                                <?php foreach ($products as $p): ?>
-                                    <option value="<?= (int) $p['id'] ?>"><?= wmsEsc($p['sku'] . ' - ' . $p['name']) ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-6"><label class="form-label small fw-bold">Mã Số Lô *</label><input type="text" name="lot_number" class="form-control form-control-sm" placeholder="VD: LOT-2026-001" required></div>
-                        <div class="col-md-6">
-                            <label class="form-label small fw-bold">Nhà cung cấp</label>
-                            <select name="supplier_id" class="form-select form-select-sm">
-                                <option value="">-- Sản xuất nội bộ --</option>
-                                <?php foreach ($suppliers as $s): ?>
-                                    <option value="<?= (int) $s['id'] ?>"><?= wmsEsc($s['name']) ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-6"><label class="form-label small fw-bold">Ngày sản xuất *</label><input type="date" name="mfg_date" class="form-control form-control-sm" value="<?= date('Y-m-d') ?>" required></div>
-                        <div class="col-md-6"><label class="form-label small fw-bold">Hạn sử dụng *</label><input type="date" name="expiry_date" class="form-control form-control-sm" value="<?= date('Y-m-d', strtotime('+1 year')) ?>" required></div>
-                        <div class="col-12"><label class="form-label small fw-bold">Đơn giá nhập gốc (₫)</label><input type="number" step="0.01" name="unit_cost" class="form-control form-control-sm" value="0" min="0"></div>
-                        <div class="col-12"><label class="form-label small fw-bold">Ghi chú</label><input type="text" name="notes" class="form-control form-control-sm"></div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-light border btn-sm" data-bs-dismiss="modal">Đóng</button>
+                        <button type="submit" class="btn btn-primary btn-sm">Lưu hàng hóa</button>
                     </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-light border btn-sm" data-bs-dismiss="modal">Hủy</button>
-                    <button type="submit" class="btn btn-primary btn-sm">Lưu lô hàng</button>
-                </div>
-            </form>
+                </form>
+            </div>
         </div>
     </div>
-</div>
 
-<script>
-function openCreateProduct() {
-    document.getElementById('productModalTitle').textContent = 'Thêm Hàng Hóa Mới';
-    document.getElementById('pAction').value = 'create_product';
-    document.getElementById('pId').value = '';
-    document.getElementById('pSku').value = '';
-    document.getElementById('pBarcode').value = '';
-    document.getElementById('pName').value = '';
-    document.getElementById('pUnit').value = '';
-}
-function openEditProduct(p) {
-    document.getElementById('productModalTitle').textContent = 'Cập Nhật Hàng Hóa: ' + p.sku;
-    document.getElementById('pAction').value = 'update_product';
-    document.getElementById('pId').value = p.id;
-    document.getElementById('pSku').value = p.sku;
-    document.getElementById('pBarcode').value = p.barcode;
-    document.getElementById('pName').value = p.name;
-    document.getElementById('pCategory').value = p.category_id;
-    document.getElementById('pUnit').value = p.unit;
-    document.getElementById('pType').value = p.type;
-    document.getElementById('pMin').value = p.min_stock;
-    document.getElementById('pMax').value = p.max_stock;
-    document.getElementById('pCost').value = p.cost_price;
-    document.getElementById('pSale').value = p.sale_price;
-    document.getElementById('pStatus').value = p.status;
-    new bootstrap.Modal(document.getElementById('productModal')).show();
-}
-</script>
+    <!-- Modal Tạo Lô -->
+    <div class="modal fade" id="lotModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="post">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="create_lot">
+                    <input type="hidden" name="redirect_tab" value="lots">
+                    <div class="modal-header">
+                        <h5 class="modal-title fw-bold">Tạo Số Lô Mới</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="row g-3">
+                            <div class="col-12">
+                                <label class="form-label small fw-bold">Mặt hàng *</label>
+                                <select name="product_id" class="form-select form-select-sm" required>
+                                    <?php foreach ($products as $p): ?>
+                                        <option value="<?= (int) $p['id'] ?>"><?= wmsEsc($p['sku'] . ' - ' . $p['name']) ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-6"><label class="form-label small fw-bold">Mã Số Lô *</label><input
+                                    type="text" name="lot_number" class="form-control form-control-sm"
+                                    placeholder="VD: LOT-2026-001" required></div>
+                            <div class="col-md-6">
+                                <label class="form-label small fw-bold">Nhà cung cấp</label>
+                                <select name="supplier_id" class="form-select form-select-sm">
+                                    <option value="">-- Sản xuất nội bộ --</option>
+                                    <?php foreach ($suppliers as $s): ?>
+                                        <option value="<?= (int) $s['id'] ?>"><?= wmsEsc($s['name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="col-md-6"><label class="form-label small fw-bold">Ngày sản xuất *</label><input
+                                    type="date" name="mfg_date" class="form-control form-control-sm"
+                                    value="<?= date('Y-m-d') ?>" required></div>
+                            <div class="col-md-6"><label class="form-label small fw-bold">Hạn sử dụng *</label><input
+                                    type="date" name="expiry_date" class="form-control form-control-sm"
+                                    value="<?= date('Y-m-d', strtotime('+1 year')) ?>" required></div>
+                            <div class="col-12"><label class="form-label small fw-bold">Đơn giá nhập gốc (₫)</label><input
+                                    type="number" step="0.01" name="unit_cost" class="form-control form-control-sm"
+                                    value="0" min="0"></div>
+                            <div class="col-12"><label class="form-label small fw-bold">Ghi chú</label><input type="text"
+                                    name="notes" class="form-control form-control-sm"></div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-light border btn-sm" data-bs-dismiss="modal">Hủy</button>
+                        <button type="submit" class="btn btn-primary btn-sm">Lưu lô hàng</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function openCreateProduct() {
+            document.getElementById('productModalTitle').textContent = 'Thêm Hàng Hóa Mới';
+            document.getElementById('pAction').value = 'create_product';
+            document.getElementById('pId').value = '';
+            document.getElementById('pSku').value = '';
+            document.getElementById('pBarcode').value = '';
+            document.getElementById('pName').value = '';
+            document.getElementById('pUnit').value = '';
+        }
+        function openEditProduct(p) {
+            document.getElementById('productModalTitle').textContent = 'Cập Nhật Hàng Hóa: ' + p.sku;
+            document.getElementById('pAction').value = 'update_product';
+            document.getElementById('pId').value = p.id;
+            document.getElementById('pSku').value = p.sku;
+            document.getElementById('pBarcode').value = p.barcode;
+            document.getElementById('pName').value = p.name;
+            document.getElementById('pCategory').value = p.category_id;
+            document.getElementById('pUnit').value = p.unit;
+            document.getElementById('pType').value = p.type;
+            document.getElementById('pMin').value = p.min_stock;
+            document.getElementById('pMax').value = p.max_stock;
+            document.getElementById('pCost').value = p.cost_price;
+            document.getElementById('pSale').value = p.sale_price;
+            document.getElementById('pStatus').value = p.status;
+            new bootstrap.Modal(document.getElementById('productModal')).show();
+        }
+    </script>
 <?php endif; ?>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

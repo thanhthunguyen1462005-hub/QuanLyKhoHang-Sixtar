@@ -17,8 +17,10 @@ function generateDocCode(string $prefix): string
 
 function wmsParseQuantity($value): ?float
 {
-    if ((!is_string($value) && !is_int($value) && !is_float($value))
-        || !preg_match('/^\d+(?:\.\d{1,3})?$/D', (string) $value)) {
+    if (
+        (!is_string($value) && !is_int($value) && !is_float($value))
+        || !preg_match('/^\d+(?:\.\d{1,3})?$/D', (string) $value)
+    ) {
         return null;
     }
 
@@ -387,6 +389,71 @@ function getAlertSummary(?PDO $pdo): array
     }
 
     try {
+        if (hasRole(ROLE_STAFF)) {
+            $warehouseId = staffWarehouseId();
+
+            $stmt = $pdo->prepare(
+                "SELECT
+                    (SELECT COUNT(*) FROM (
+                        SELECT p.id
+                        FROM inventory i
+                        INNER JOIN products p ON p.id = i.product_id
+                        INNER JOIN product_lots l ON l.id = i.lot_id
+                        INNER JOIN warehouses w ON w.id = i.warehouse_id
+                        WHERE i.warehouse_id = :warehouse_low
+                        GROUP BY p.id, p.min_stock
+                        HAVING SUM(
+                            CASE
+                                WHEN l.expiry_date >= CURDATE()
+                                 AND l.qc_status = 'PASSED'
+                                 AND w.is_audit_locked = 0
+                                THEN GREATEST(
+                                    i.quantity - i.reserved_quantity, 0
+                                )
+                                ELSE 0
+                            END
+                        ) < p.min_stock
+                    ) low_skus) AS low_stock,
+
+                    (SELECT COUNT(DISTINCT l.id)
+                     FROM product_lots l
+                     INNER JOIN inventory i ON i.lot_id = l.id
+                     WHERE i.warehouse_id = :warehouse_expiring
+                       AND i.quantity > 0
+                       AND l.expiry_date BETWEEN CURDATE()
+                           AND DATE_ADD(CURDATE(), INTERVAL 60 DAY)
+                    ) AS expiring,
+
+                    (SELECT COUNT(DISTINCT l.id)
+                     FROM product_lots l
+                     INNER JOIN inventory i ON i.lot_id = l.id
+                     WHERE i.warehouse_id = :warehouse_expired
+                       AND i.quantity > 0
+                       AND l.expiry_date < CURDATE()
+                    ) AS expired"
+            );
+
+            $stmt->execute([
+                'warehouse_low' => $warehouseId,
+                'warehouse_expiring' => $warehouseId,
+                'warehouse_expired' => $warehouseId,
+            ]);
+
+            $result = $stmt->fetch();
+
+            $low = (int) $result['low_stock'];
+            $expiring = (int) $result['expiring'];
+            $expired = (int) $result['expired'];
+
+            return [
+                'total' => $low + $expiring + $expired,
+                'low_stock' => $low,
+                'expiring' => $expiring,
+                'expired' => $expired,
+                'pending_audits' => 0,
+            ];
+        }
+
         $row = $pdo->query(
             "SELECT
                 (SELECT COUNT(*) FROM (

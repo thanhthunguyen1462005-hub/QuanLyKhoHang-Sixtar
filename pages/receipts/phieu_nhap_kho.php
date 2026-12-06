@@ -26,7 +26,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     reply(405, false, 'Chỉ chấp nhận POST.');
 }
 
-if (!currentUser() || !hasRole(ROLE_STAFF)) {
+if (!hasRole(ROLE_STAFF) || !canAccessPage('receipts_raw')) {
     reply(
         403,
         false,

@@ -468,11 +468,27 @@ $finishedWarehouses = [];
 $pageError = null;
 if ($pdo !== null) {
     try {
+        $staffWarehouse = staffWarehouseId();
+
+        $warehouseScope = $staffWarehouse !== null
+            ? ' AND r.warehouse_id = :staff_warehouse_id'
+            : '';
+
+        $scopeParams = $staffWarehouse !== null
+            ? ['staff_warehouse_id' => $staffWarehouse]
+            : [];
+
         $receiptSql =
-            'SELECT r.id, r.receipt_code, r.reference_doc, r.status, r.created_at,
-                    r.receipt_type, w.code AS warehouse_code, cu.fullname AS creator,
-                    au.fullname AS approver, q.qc_code,
-                    GROUP_CONCAT(CONCAT(p.sku, \' / \', l.lot_number, \' × \', ri.quantity) ORDER BY ri.id SEPARATOR \'; \') AS item_summary
+            'SELECT r.id, r.receipt_code, r.reference_doc,
+                    r.status, r.created_at, r.receipt_type,
+                    w.code AS warehouse_code,
+                    cu.fullname AS creator,
+                    au.fullname AS approver,
+                    q.qc_code,
+                    GROUP_CONCAT(
+                        CONCAT(p.sku, \' / \', l.lot_number, \' × \', ri.quantity)
+                        ORDER BY ri.id SEPARATOR \'; \'
+                    ) AS item_summary
              FROM stock_receipts r
              JOIN warehouses w ON w.id = r.warehouse_id
              JOIN users cu ON cu.id = r.created_by
@@ -481,37 +497,89 @@ if ($pdo !== null) {
              LEFT JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
              LEFT JOIN products p ON p.id = ri.product_id
              LEFT JOIN product_lots l ON l.id = ri.lot_id
-             WHERE r.receipt_type IN (\'FINISHED_GOODS\', \'DEFECTIVE_RETURN\')
-             GROUP BY r.id ORDER BY r.id DESC LIMIT 100';
+             WHERE ' . (
+                $isRaw
+                ? "r.receipt_type = 'RAW_MATERIAL'"
+                : "r.receipt_type IN ('FINISHED_GOODS', 'DEFECTIVE_RETURN')"
+            )
+            . $warehouseScope .
+            ' GROUP BY r.id
+               ORDER BY r.id DESC
+               LIMIT 100';
+
+        $receiptQuery = $pdo->prepare($receiptSql);
+        $receiptQuery->execute($scopeParams);
+        $receipts = $receiptQuery->fetchAll();
+
         if ($isRaw) {
-            $receiptSql = str_replace(
-                'WHERE r.receipt_type IN (\'FINISHED_GOODS\', \'DEFECTIVE_RETURN\')',
-                'WHERE r.receipt_type = \'RAW_MATERIAL\'',
-                $receiptSql
-            );
-        }
-        $receipts = $pdo->query($receiptSql)->fetchAll();
-        if ($isRaw) {
-            $pendingRequests = $pdo->query(
-                "SELECT r.id, r.request_code, po.po_code, q.qc_code, w.code AS warehouse_code,
-                        s.name AS supplier_name, r.created_at, r.status
+            $pendingQuery = $pdo->prepare(
+                "SELECT r.id, r.request_code, po.po_code,
+                        q.qc_code, w.code AS warehouse_code,
+                        s.name AS supplier_name,
+                        r.created_at, r.status
                  FROM raw_material_inbound_requests r
                  JOIN purchase_orders po ON po.id = r.po_id
                  JOIN qc_inspections q ON q.id = r.qc_inspection_id
                  JOIN warehouses w ON w.id = r.warehouse_id
                  LEFT JOIN suppliers s ON s.id = po.supplier_id
-                 WHERE r.status = 'WAITING_RECEIPT' AND po.status = 'APPROVED_FOR_RECEIPT'
-                   AND r.assigned_by IS NOT NULL AND w.type = 'RAW_MATERIAL'
-                   AND w.status = 'ACTIVE' AND w.is_audit_locked = 0
-                   AND q.approval_status = 'APPROVED' AND q.result IN ('PASSED', 'PARTIAL')
-                 ORDER BY r.created_at, r.id"
-            )->fetchAll();
+                 WHERE r.status = 'WAITING_RECEIPT'
+                   AND po.status = 'APPROVED_FOR_RECEIPT'
+                   AND r.assigned_by IS NOT NULL
+                   AND w.type = 'RAW_MATERIAL'
+                   AND w.status = 'ACTIVE'
+                   AND w.is_audit_locked = 0
+                   AND q.approval_status = 'APPROVED'
+                   AND q.result IN ('PASSED', 'PARTIAL')"
+                . $warehouseScope .
+                " ORDER BY r.created_at, r.id"
+            );
+
+            $pendingQuery->execute($scopeParams);
+            $pendingRequests = $pendingQuery->fetchAll();
         } else {
-            $finishedWarehouses = $pdo->query(
-                "SELECT id, code, name FROM warehouses
-                 WHERE type = 'FINISHED_GOODS' AND status = 'ACTIVE' AND is_audit_locked = 0
-                 ORDER BY code"
-            )->fetchAll();
+            if ($canApprove) {
+                $finishedWarehouses = $pdo->query(
+                    "SELECT id, code, name FROM warehouses
+                     WHERE type = 'FINISHED_GOODS'
+                       AND status = 'ACTIVE'
+                       AND is_audit_locked = 0
+                     ORDER BY code"
+                )->fetchAll();
+            }
+
+            $finishedQuery = $pdo->prepare(
+                "SELECT r.id, r.request_code, r.status,
+                        r.requested_quantity,
+                        r.assigned_by, r.warehouse_id,
+                        r.qc_inspection_id,
+                        pp.plan_code, pp.order_code,
+                        p.sku, p.name AS product_name,
+                        l.lot_number, q.qc_code,
+                        q.result AS qc_result,
+                        q.passed_quantity, q.rejected_quantity,
+                        w.code AS warehouse_code
+                 FROM finished_goods_inbound_requests r
+                 JOIN production_plans pp
+                    ON pp.id = r.production_plan_id
+                 JOIN products p
+                    ON p.id = r.product_id
+                 JOIN product_lots l
+                    ON l.id = r.lot_id
+                 LEFT JOIN qc_inspections q
+                    ON q.id = r.qc_inspection_id
+                 LEFT JOIN warehouses w
+                    ON w.id = r.warehouse_id
+                 WHERE r.status IN (
+                    'PENDING_APPROVAL',
+                    'WAITING_RECEIPT',
+                    'RECEIPT_CREATED'
+                 )"
+                . $warehouseScope .
+                " ORDER BY r.id DESC"
+            );
+
+            $finishedQuery->execute($scopeParams);
+            $finishedInboundRequests = $finishedQuery->fetchAll();
             $finishedInboundRequests = $pdo->query(
                 "SELECT r.id, r.request_code, r.status, r.requested_quantity,
                         r.assigned_by, r.warehouse_id, r.qc_inspection_id,
@@ -624,7 +692,8 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <div class="small text-muted"><?= wmsEsc($request['lot_number']) ?></div>
                                     </td>
                                     <td><?= number_format((float) ($request['passed_quantity'] ?? 0), 3, ',', '.') ?> /
-                                        <?= number_format((float) $request['requested_quantity'], 3, ',', '.') ?></td>
+                                        <?= number_format((float) $request['requested_quantity'], 3, ',', '.') ?>
+                                    </td>
                                     <td><?= wmsEsc($request['warehouse_code'] ?? 'Chưa chỉ định') ?></td>
                                     <td><?= wmsEsc($request['status']) ?></td>
                                     <td class="text-nowrap">
@@ -637,7 +706,8 @@ include __DIR__ . '/../../includes/navbar.php';
                                                     <option value="">Kho thành phẩm</option>
                                                     <?php foreach ($finishedWarehouses as $warehouse): ?>
                                                         <option value="<?= (int) $warehouse['id'] ?>">
-                                                            <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?></option>
+                                                            <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?>
+                                                        </option>
                                                     <?php endforeach; ?>
                                                 </select>
                                                 <button class="btn btn-sm btn-success">Chỉ định kho</button>

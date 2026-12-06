@@ -12,6 +12,7 @@ $pdo = Database::getConnection();
 $flashType = null;
 $flashText = null;
 $canApprove = hasRole(ROLE_MANAGER);
+$staffWarehouse = staffWarehouseId();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
@@ -33,8 +34,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $quantity = wmsParseQuantity($_POST['quantity'] ?? null);
             $defectiveCode = trim(is_string($_POST['defective_return_code'] ?? null) ? $_POST['defective_return_code'] : '');
             $notes = trim(is_string($_POST['notes'] ?? null) ? $_POST['notes'] : '');
-            if ($positionId === false || $destinationId === false || $destinationLocationId === false || $quantity === null
-                || mb_strlen($notes, 'UTF-8') > 500 || mb_strlen($defectiveCode, 'UTF-8') > 50) {
+            if (
+                $positionId === false || $destinationId === false || $destinationLocationId === false || $quantity === null
+                || mb_strlen($notes, 'UTF-8') > 500 || mb_strlen($defectiveCode, 'UTF-8') > 50
+            ) {
                 throw new DomainException('Thông tin điều chuyển không hợp lệ.');
             }
 
@@ -53,6 +56,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($source === false || $source['warehouse_status'] !== 'ACTIVE' || (int) $source['is_audit_locked'] === 1) {
                 throw new DomainException('Kho nguồn không hoạt động hoặc đang khóa kiểm kê.');
             }
+            assertWarehouseAccess((int) $source['warehouse_id']);
+
+
+
             if ((float) $source['quantity'] - (float) $source['reserved_quantity'] + 0.0005 < $quantity) {
                 throw new DomainException('Số lượng điều chuyển vượt tồn khả dụng tại vị trí nguồn.');
             }
@@ -62,9 +69,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $destinationQuery->execute(['id' => $destinationId]);
             $destination = $destinationQuery->fetch();
-            if ($destination === false || $destination['status'] !== 'ACTIVE'
+            if (
+                $destination === false || $destination['status'] !== 'ACTIVE'
                 || (int) $destination['is_audit_locked'] === 1
-                || (int) $destination['id'] === (int) $source['warehouse_id']) {
+                || (int) $destination['id'] === (int) $source['warehouse_id']
+            ) {
                 throw new DomainException('Kho đích không hợp lệ hoặc trùng kho nguồn.');
             }
             $defectiveReturnId = null;
@@ -79,13 +88,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
                 $returnQuery->execute(['record_code' => $defectiveCode]);
                 $defectiveRecord = $returnQuery->fetch();
-                if ($defectiveRecord === false || $defectiveRecord['status'] !== 'QC_DONE'
+                if (
+                    $defectiveRecord === false || $defectiveRecord['status'] !== 'QC_DONE'
                     || (int) $defectiveRecord['product_id'] !== (int) $source['product_id']
                     || (int) $defectiveRecord['lot_id'] !== (int) $source['lot_id']
                     || ($defectiveRecord['source_warehouse_id'] !== null
                         && (int) $defectiveRecord['source_warehouse_id'] !== (int) $source['warehouse_id'])
                     || ($defectiveRecord['source_location_id'] !== null
-                        && (int) $defectiveRecord['source_location_id'] !== (int) $source['location_id'])) {
+                        && (int) $defectiveRecord['source_location_id'] !== (int) $source['location_id'])
+                ) {
                     throw new DomainException('Hồ sơ chưa qua QC hoặc không khớp mặt hàng, lô, kho/vị trí nguồn.');
                 }
                 if ($destination['type'] === $source['warehouse_type']) {
@@ -96,9 +107,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                      FROM defective_return_dispositions WHERE defective_return_id = :id'
                 );
                 $allocatedQuery->execute(['id' => $defectiveRecord['id']]);
-                if ((float) $allocatedQuery->fetchColumn()
+                if (
+                    (float) $allocatedQuery->fetchColumn()
                     + sumPendingDefectiveDispositionQuantity($pdo, (int) $defectiveRecord['id'])
-                    + $quantity > (float) $defectiveRecord['quantity'] + 0.0005) {
+                    + $quantity > (float) $defectiveRecord['quantity'] + 0.0005
+                ) {
                     throw new DomainException('Tổng lượng đã phân bổ, chứng từ đang xử lý và điều chuyển mới vượt số lượng hồ sơ.');
                 }
                 $defectiveReturnId = (int) $defectiveRecord['id'];
@@ -164,6 +177,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($transfer === false) {
                 throw new DomainException('Không tìm thấy phiếu điều chuyển.');
             }
+
+            if ($action === 'complete') {
+                assertWarehouseAccess((int) $transfer['to_warehouse_id']);
+            }
             $itemsQuery = $pdo->prepare(
                 'SELECT id, product_id, lot_id, from_location_id, to_location_id, quantity
                  FROM stock_transfer_items WHERE transfer_id = :id ORDER BY id FOR UPDATE'
@@ -200,10 +217,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         -(float) $item['quantity']
                     );
                     recordStockMovement(
-                        $pdo, 'TRANSFER_OUT', (int) $transfer['from_warehouse_id'],
-                        (int) $item['from_location_id'], (int) $item['product_id'],
-                        (int) $item['lot_id'], $change['before'], $change['after'],
-                        'STOCK_TRANSFER', $transferId, $transfer['transfer_code'], $transfer['notes']
+                        $pdo,
+                        'TRANSFER_OUT',
+                        (int) $transfer['from_warehouse_id'],
+                        (int) $item['from_location_id'],
+                        (int) $item['product_id'],
+                        (int) $item['lot_id'],
+                        $change['before'],
+                        $change['after'],
+                        'STOCK_TRANSFER',
+                        $transferId,
+                        $transfer['transfer_code'],
+                        $transfer['notes']
                     );
                 }
                 $pdo->prepare("UPDATE stock_transfers SET status = 'IN_TRANSIT', approved_by = :user_id, transfer_date = NOW() WHERE id = :id")
@@ -233,10 +258,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         (float) $item['quantity']
                     );
                     recordStockMovement(
-                        $pdo, 'TRANSFER_IN', (int) $transfer['to_warehouse_id'],
-                        (int) $item['to_location_id'], (int) $item['product_id'],
-                        (int) $item['lot_id'], $change['before'], $change['after'],
-                        'STOCK_TRANSFER', $transferId, $transfer['transfer_code'], $transfer['notes']
+                        $pdo,
+                        'TRANSFER_IN',
+                        (int) $transfer['to_warehouse_id'],
+                        (int) $item['to_location_id'],
+                        (int) $item['product_id'],
+                        (int) $item['lot_id'],
+                        $change['before'],
+                        $change['after'],
+                        'STOCK_TRANSFER',
+                        $transferId,
+                        $transfer['transfer_code'],
+                        $transfer['notes']
                     );
                 }
                 $pdo->prepare("UPDATE stock_transfers SET status = 'COMPLETED' WHERE id = :id")
@@ -250,11 +283,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             (defective_return_id, disposition, quantity, document_type, document_code, created_by)
                          VALUES (:return_id, 'MOVE_TO_DEFECTIVE', :quantity, 'TRANSFER', :document_code, :created_by)"
                     )->execute([
-                        'return_id' => $transfer['defective_return_id'],
-                        'quantity' => $totalTransferred,
-                        'document_code' => $transfer['transfer_code'],
-                        'created_by' => $userId,
-                    ]);
+                                'return_id' => $transfer['defective_return_id'],
+                                'quantity' => $totalTransferred,
+                                'document_code' => $transfer['transfer_code'],
+                                'created_by' => $userId,
+                            ]);
                     $summaryQuery = $pdo->prepare(
                         'SELECT COUNT(DISTINCT disposition), MIN(disposition)
                          FROM defective_return_dispositions WHERE defective_return_id = :id'
@@ -303,18 +336,42 @@ $transfers = [];
 $loadError = null;
 if ($pdo !== null) {
     try {
-        $positions = $pdo->query(
-            "SELECT i.id, i.warehouse_id, i.location_id, i.product_id, i.lot_id,
-                    i.quantity - i.reserved_quantity AS available, w.code AS warehouse_code,
-                    w.type AS warehouse_type, wl.location_code, p.sku, p.name AS product_name,
-                    p.unit, l.lot_number, l.expiry_date, l.qc_status
-             FROM inventory i
-             JOIN warehouses w ON w.id = i.warehouse_id AND w.status = 'ACTIVE' AND w.is_audit_locked = 0
-             JOIN warehouse_locations wl ON wl.id = i.location_id AND wl.status = 1
-             JOIN products p ON p.id = i.product_id AND p.status = 'ACTIVE'
-             JOIN product_lots l ON l.id = i.lot_id
-             WHERE i.quantity > i.reserved_quantity ORDER BY w.code, p.sku, l.expiry_date"
-        )->fetchAll();
+        $positionSql = "
+    SELECT i.id, i.warehouse_id, i.location_id, i.product_id, i.lot_id,
+           i.quantity - i.reserved_quantity AS available,
+           w.code AS warehouse_code,
+           w.type AS warehouse_type,
+           wl.location_code,
+           p.sku,
+           p.name AS product_name,
+           p.unit,
+           l.lot_number,
+           l.expiry_date,
+           l.qc_status
+    FROM inventory i
+    JOIN warehouses w ON w.id = i.warehouse_id
+        AND w.status = 'ACTIVE'
+        AND w.is_audit_locked = 0
+    JOIN warehouse_locations wl ON wl.id = i.location_id
+        AND wl.status = 1
+    JOIN products p ON p.id = i.product_id
+        AND p.status = 'ACTIVE'
+    JOIN product_lots l ON l.id = i.lot_id
+    WHERE i.quantity > i.reserved_quantity
+";
+
+        $positionParams = [];
+
+        if ($staffWarehouse !== null) {
+            $positionSql .= ' AND i.warehouse_id = :staff_warehouse';
+            $positionParams['staff_warehouse'] = $staffWarehouse;
+        }
+
+        $positionSql .= ' ORDER BY w.code, p.sku, l.expiry_date';
+
+        $positionQuery = $pdo->prepare($positionSql);
+        $positionQuery->execute($positionParams);
+        $positions = $positionQuery->fetchAll();
         $warehouses = $pdo->query("SELECT id, code, name, type FROM warehouses WHERE status = 'ACTIVE' ORDER BY code")->fetchAll();
         $locationRows = $pdo->query(
             'SELECT id, warehouse_id, location_code FROM warehouse_locations WHERE status = 1 ORDER BY location_code'
@@ -325,21 +382,51 @@ if ($pdo !== null) {
                 'code' => $location['location_code'],
             ];
         }
-        $transfers = $pdo->query(
-            'SELECT t.id, t.transfer_code, t.status, t.notes, t.created_at,
-                    fw.code AS from_code, tw.code AS to_code, cu.fullname AS creator,
-                    au.fullname AS approver,
-                    GROUP_CONCAT(CONCAT(p.sku, \' / \', l.lot_number, \' × \', ti.quantity) ORDER BY ti.id SEPARATOR \'; \') AS item_summary
-             FROM stock_transfers t
-             JOIN warehouses fw ON fw.id = t.from_warehouse_id
-             JOIN warehouses tw ON tw.id = t.to_warehouse_id
-             JOIN users cu ON cu.id = t.created_by
-             LEFT JOIN users au ON au.id = t.approved_by
-             LEFT JOIN stock_transfer_items ti ON ti.transfer_id = t.id
-             LEFT JOIN products p ON p.id = ti.product_id
-             LEFT JOIN product_lots l ON l.id = ti.lot_id
-             GROUP BY t.id ORDER BY t.id DESC LIMIT 100'
-        )->fetchAll();
+        $transferSql = '
+    SELECT t.id,
+           t.transfer_code,
+           t.status,
+           t.notes,
+           t.created_at,
+           t.from_warehouse_id,
+           t.to_warehouse_id,
+           fw.code AS from_code,
+           tw.code AS to_code,
+           cu.fullname AS creator,
+           au.fullname AS approver,
+           GROUP_CONCAT(
+               CONCAT(p.sku, \' / \', l.lot_number, \' × \', ti.quantity)
+               ORDER BY ti.id SEPARATOR \'; \'
+           ) AS item_summary
+    FROM stock_transfers t
+    JOIN warehouses fw ON fw.id = t.from_warehouse_id
+    JOIN warehouses tw ON tw.id = t.to_warehouse_id
+    JOIN users cu ON cu.id = t.created_by
+    LEFT JOIN users au ON au.id = t.approved_by
+    LEFT JOIN stock_transfer_items ti ON ti.transfer_id = t.id
+    LEFT JOIN products p ON p.id = ti.product_id
+    LEFT JOIN product_lots l ON l.id = ti.lot_id
+';
+
+        $transferParams = [];
+
+        if ($staffWarehouse !== null) {
+            $transferSql .= '
+        WHERE (
+            t.from_warehouse_id = :source_warehouse
+            OR t.to_warehouse_id = :destination_warehouse
+        )
+    ';
+
+            $transferParams['source_warehouse'] = $staffWarehouse;
+            $transferParams['destination_warehouse'] = $staffWarehouse;
+        }
+
+        $transferSql .= ' GROUP BY t.id ORDER BY t.id DESC LIMIT 100';
+
+        $transferQuery = $pdo->prepare($transferSql);
+        $transferQuery->execute($transferParams);
+        $transfers = $transferQuery->fetchAll();
     } catch (Throwable $e) {
         error_log('Stock transfer list failed: ' . $e->getMessage());
         $loadError = 'Không tải được dữ liệu điều chuyển. Hãy kiểm tra schema đã chạy migrations.';
@@ -354,84 +441,185 @@ include __DIR__ . '/../../includes/navbar.php';
 ?>
 <div class="page-container">
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
-        <div><h4 class="fw-bold mb-1"><i class="fa-solid fa-arrow-right-arrow-left text-primary me-2"></i>Điều chuyển nội bộ</h4>
-            <p class="text-muted mb-0">Yêu cầu → Quản lý duyệt/xuất → Kho đích xác nhận nhận hàng. Tồn kho được cập nhật theo từng chặng.</p></div>
-        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#transferModal"><i class="fa-solid fa-plus me-1"></i>Tạo yêu cầu</button>
+        <div>
+            <h4 class="fw-bold mb-1"><i class="fa-solid fa-arrow-right-arrow-left text-primary me-2"></i>Điều chuyển nội
+                bộ</h4>
+            <p class="text-muted mb-0">Yêu cầu → Quản lý duyệt/xuất → Kho đích xác nhận nhận hàng. Tồn kho được cập nhật
+                theo từng chặng.</p>
+        </div>
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#transferModal"><i
+                class="fa-solid fa-plus me-1"></i>Tạo yêu cầu</button>
     </div>
-    <?php if ($flash): ?><div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
-    <?php if ($loadError): ?><div class="alert alert-danger"><?= wmsEsc($loadError) ?></div><?php endif; ?>
+    <?php if ($flash): ?>
+        <div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
+    <?php if ($loadError): ?>
+        <div class="alert alert-danger"><?= wmsEsc($loadError) ?></div><?php endif; ?>
     <div class="table-responsive bg-white border rounded shadow-sm">
         <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Mã phiếu</th><th>Luồng kho</th><th>Hàng hóa / Lô / SL</th><th>Người tạo</th><th>Trạng thái</th><th>Ngày tạo</th><th>Thao tác</th></tr></thead>
-            <tbody>
-            <?php foreach ($transfers as $transfer): ?>
-                <?php $badge = ['PENDING' => 'warning', 'IN_TRANSIT' => 'info', 'COMPLETED' => 'success', 'REJECTED' => 'secondary'][$transfer['status']] ?? 'secondary'; ?>
+            <thead class="table-light">
                 <tr>
-                    <td class="fw-semibold"><?= wmsEsc($transfer['transfer_code']) ?></td>
-                    <td><?= wmsEsc($transfer['from_code']) ?> <i class="fa-solid fa-arrow-right mx-1 text-muted"></i> <?= wmsEsc($transfer['to_code']) ?></td>
-                    <td><?= wmsEsc($transfer['item_summary'] ?? '—') ?></td>
-                    <td><?= wmsEsc($transfer['creator']) ?></td>
-                    <td><span class="badge text-bg-<?= $badge ?>"><?= wmsEsc($transfer['status']) ?></span></td>
-                    <td><?= wmsEsc($transfer['created_at']) ?></td>
-                    <td class="text-nowrap">
-                        <?php if ($canApprove && $transfer['status'] === 'PENDING'): ?>
-                            <form method="post" class="d-inline"><?= csrfField() ?><input type="hidden" name="transfer_id" value="<?= (int) $transfer['id'] ?>"><button class="btn btn-sm btn-success" name="action" value="approve">Duyệt & xuất</button></form>
-                            <form method="post" class="d-inline" onsubmit="return confirm('Từ chối yêu cầu này?')"><?= csrfField() ?><input type="hidden" name="transfer_id" value="<?= (int) $transfer['id'] ?>"><input type="hidden" name="reason" value="Không đủ điều kiện điều chuyển"><button class="btn btn-sm btn-outline-danger" name="action" value="reject">Từ chối</button></form>
-                        <?php elseif (in_array($transfer['status'], ['IN_TRANSIT'], true)): ?>
-                            <form method="post" class="d-inline" onsubmit="return confirm('Xác nhận nhận đủ hàng tại kho đích?')"><?= csrfField() ?><input type="hidden" name="transfer_id" value="<?= (int) $transfer['id'] ?>"><button class="btn btn-sm btn-primary" name="action" value="complete">Xác nhận nhận</button></form>
-                        <?php else: ?>—<?php endif; ?>
-                    </td>
+                    <th>Mã phiếu</th>
+                    <th>Luồng kho</th>
+                    <th>Hàng hóa / Lô / SL</th>
+                    <th>Người tạo</th>
+                    <th>Trạng thái</th>
+                    <th>Ngày tạo</th>
+                    <th>Thao tác</th>
                 </tr>
-            <?php endforeach; ?>
-            <?php if ($transfers === []): ?><tr><td colspan="7" class="text-center text-muted py-4">Chưa có phiếu điều chuyển.</td></tr><?php endif; ?>
+            </thead>
+            <tbody>
+                <?php foreach ($transfers as $transfer): ?>
+                    <?php $badge = ['PENDING' => 'warning', 'IN_TRANSIT' => 'info', 'COMPLETED' => 'success', 'REJECTED' => 'secondary'][$transfer['status']] ?? 'secondary'; ?>
+                    <tr>
+                        <td class="fw-semibold"><?= wmsEsc($transfer['transfer_code']) ?></td>
+                        <td><?= wmsEsc($transfer['from_code']) ?> <i class="fa-solid fa-arrow-right mx-1 text-muted"></i>
+                            <?= wmsEsc($transfer['to_code']) ?>
+                        </td>
+                        <td><?= wmsEsc($transfer['item_summary'] ?? '—') ?></td>
+                        <td><?= wmsEsc($transfer['creator']) ?></td>
+                        <td><span class="badge text-bg-<?= $badge ?>"><?= wmsEsc($transfer['status']) ?></span></td>
+                        <td><?= wmsEsc($transfer['created_at']) ?></td>
+                        <td class="text-nowrap">
+                            <?php if ($canApprove && $transfer['status'] === 'PENDING'): ?>
+                                <form method="post" class="d-inline"><?= csrfField() ?><input type="hidden" name="transfer_id"
+                                        value="<?= (int) $transfer['id'] ?>"><button class="btn btn-sm btn-success"
+                                        name="action" value="approve">Duyệt & xuất</button></form>
+                                <form method="post" class="d-inline" onsubmit="return confirm('Từ chối yêu cầu này?')">
+                                    <?= csrfField() ?><input type="hidden" name="transfer_id"
+                                        value="<?= (int) $transfer['id'] ?>"><input type="hidden" name="reason"
+                                        value="Không đủ điều kiện điều chuyển"><button class="btn btn-sm btn-outline-danger"
+                                        name="action" value="reject">Từ chối</button>
+                                </form>
+                            <?php elseif (
+                                $transfer['status'] === 'IN_TRANSIT'
+                                && (
+                                    $staffWarehouse === null
+                                    || $staffWarehouse === (int) $transfer['to_warehouse_id']
+                                )
+                            ): ?>
+                                <form method="post" class="d-inline"
+                                    onsubmit="return confirm('Xác nhận nhận đủ hàng tại kho đích?')"><?= csrfField() ?><input
+                                        type="hidden" name="transfer_id" value="<?= (int) $transfer['id'] ?>"><button
+                                        class="btn btn-sm btn-primary" name="action" value="complete">Xác nhận nhận</button>
+                                </form>
+                            <?php else: ?>—<?php endif; ?>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+                <?php if ($transfers === []): ?>
+                    <tr>
+                        <td colspan="7" class="text-center text-muted py-4">Chưa có phiếu điều chuyển.</td>
+                    </tr><?php endif; ?>
             </tbody>
         </table>
     </div>
 </div>
-<div class="modal fade" id="transferModal" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-lg"><div class="modal-content">
-    <form method="post"><div class="modal-header"><h5 class="modal-title fw-bold">Tạo yêu cầu điều chuyển</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
-    <div class="modal-body"><?= csrfField() ?><input type="hidden" name="action" value="create">
-        <div class="row g-3">
-            <div class="col-12"><label class="form-label">Tồn nguồn · Lô · Vị trí</label><select class="form-select" name="inventory_id" id="sourcePosition" required>
-                <option value="">-- Chọn vị trí nguồn --</option><?php foreach ($positions as $position): ?>
-                    <option value="<?= (int) $position['id'] ?>" data-warehouse="<?= (int) $position['warehouse_id'] ?>" data-type="<?= wmsEsc($position['warehouse_type']) ?>" data-available="<?= wmsEsc(number_format((float) $position['available'], 3, '.', '')) ?>">
-                        <?= wmsEsc($position['warehouse_code'] . ' / ' . $position['location_code'] . ' · ' . $position['sku'] . ' · ' . $position['lot_number'] . ' · QC ' . $position['qc_status'] . ' · còn ' . $position['available'] . ' ' . $position['unit']) ?>
-                    </option><?php endforeach; ?></select></div>
-            <div class="col-md-6"><label class="form-label">Kho đích</label><select class="form-select" name="to_warehouse_id" id="destinationWarehouse" required><option value="">-- Chọn kho --</option><?php foreach ($warehouses as $warehouse): ?><option value="<?= (int) $warehouse['id'] ?>" data-type="<?= wmsEsc($warehouse['type']) ?>"><?= wmsEsc($warehouse['code'] . ' - ' . $warehouse['name']) ?></option><?php endforeach; ?></select></div>
-            <div class="col-md-6"><label class="form-label">Vị trí đích</label><select class="form-select" name="to_location_id" id="destinationLocation" required><option value="">-- Chọn vị trí --</option></select></div>
-            <div class="col-12"><label class="form-label">Mã hồ sơ hàng lỗi (bắt buộc khi kho đích là kho cách ly)</label><input class="form-control" name="defective_return_code" maxlength="50" placeholder="Ví dụ: HL-20261202-ABC123"></div>
-            <div class="col-md-4"><label class="form-label">Số lượng</label><input class="form-control" type="number" min="0.001" step="0.001" name="quantity" id="transferQuantity" required></div>
-            <div class="col-md-8"><label class="form-label">Ghi chú</label><input class="form-control" name="notes" maxlength="500"></div>
+<div class="modal fade" id="transferModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <form method="post">
+                <div class="modal-header">
+                    <h5 class="modal-title fw-bold">Tạo yêu cầu điều chuyển</h5><button type="button" class="btn-close"
+                        data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body"><?= csrfField() ?><input type="hidden" name="action" value="create">
+                    <div class="row g-3">
+                        <div class="col-12"><label class="form-label">Tồn nguồn · Lô · Vị trí</label><select
+                                class="form-select" name="inventory_id" id="sourcePosition" required>
+                                <option value="">-- Chọn vị trí nguồn --</option>
+                                <?php foreach ($positions as $position): ?>
+                                    <option value="<?= (int) $position['id'] ?>"
+                                        data-warehouse="<?= (int) $position['warehouse_id'] ?>"
+                                        data-type="<?= wmsEsc($position['warehouse_type']) ?>"
+                                        data-available="<?= wmsEsc(number_format((float) $position['available'], 3, '.', '')) ?>">
+                                        <?= wmsEsc($position['warehouse_code'] . ' / ' . $position['location_code'] . ' · ' . $position['sku'] . ' · ' . $position['lot_number'] . ' · QC ' . $position['qc_status'] . ' · còn ' . $position['available'] . ' ' . $position['unit']) ?>
+                                    </option><?php endforeach; ?>
+                            </select></div>
+                        <div class="col-md-6"><label class="form-label">Kho đích</label><select class="form-select"
+                                name="to_warehouse_id" id="destinationWarehouse" required>
+                                <option value="">-- Chọn kho --</option><?php foreach ($warehouses as $warehouse): ?>
+                                    <option value="<?= (int) $warehouse['id'] ?>"
+                                        data-type="<?= wmsEsc($warehouse['type']) ?>">
+                                        <?= wmsEsc($warehouse['code'] . ' - ' . $warehouse['name']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select></div>
+                        <div class="col-md-6"><label class="form-label">Vị trí đích</label><select class="form-select"
+                                name="to_location_id" id="destinationLocation" required>
+                                <option value="">-- Chọn vị trí --</option>
+                            </select></div>
+                        <div class="col-12"><label class="form-label">Mã hồ sơ hàng lỗi (bắt buộc khi kho đích là kho
+                                cách ly)</label><input class="form-control" name="defective_return_code" maxlength="50"
+                                placeholder="Ví dụ: HL-20261202-ABC123"></div>
+                        <div class="col-md-4"><label class="form-label">Số lượng</label><input class="form-control"
+                                type="number" min="0.001" step="0.001" name="quantity" id="transferQuantity" required>
+                        </div>
+                        <div class="col-md-8"><label class="form-label">Ghi chú</label><input class="form-control"
+                                name="notes" maxlength="500"></div>
+                    </div>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-outline-secondary"
+                        data-bs-dismiss="modal">Hủy</button><button class="btn btn-primary">Gửi yêu cầu</button></div>
+            </form>
         </div>
-    </div><div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Hủy</button><button class="btn btn-primary">Gửi yêu cầu</button></div></form>
-</div></div></div>
+    </div>
+</div>
 <script>
-(() => {
-    const locs = <?= $locationsJson ?>;
-    const source = document.getElementById('sourcePosition');
-    const destination = document.getElementById('destinationWarehouse');
-    const location = document.getElementById('destinationLocation');
-    const quantity = document.getElementById('transferQuantity');
-    function updateLocations() {
-        const sourceOption = source.options[source.selectedIndex];
-        const destOption = destination.options[destination.selectedIndex];
-        const sameType = sourceOption && destOption && sourceOption.dataset.type === destOption.dataset.type;
-        Array.from(destination.options).forEach(option => {
-            if (option.value) option.disabled = !sourceOption || option.value === sourceOption.dataset.warehouse || option.dataset.type !== sourceOption.dataset.type;
-        });
-        const wh = destination.value;
-        location.innerHTML = '<option value="">-- Chọn vị trí --</option>';
-        (locs[wh] || []).forEach(item => {
-            const option = document.createElement('option');
-            option.value = item.id;
-            option.textContent = item.code;
-            location.appendChild(option);
-        });
-        if (sourceOption) quantity.max = sourceOption.dataset.available;
-        if (!sameType) destination.value = '';
-    }
-    source.addEventListener('change', updateLocations);
-    destination.addEventListener('change', updateLocations);
-})();
+    (() => {
+        const locs = <?= $locationsJson ?>;
+        const source = document.getElementById('sourcePosition');
+        const destination = document.getElementById('destinationWarehouse');
+        const location = document.getElementById('destinationLocation');
+        const quantity = document.getElementById('transferQuantity');
+        function updateLocations() {
+            const sourceOption = source.options[source.selectedIndex];
+            const hasSource = sourceOption && sourceOption.value !== '';
+
+            Array.from(destination.options).forEach(option => {
+                if (!option.value) return;
+
+                const sameWarehouse =
+                    option.value === sourceOption?.dataset.warehouse;
+
+                const sameType =
+                    option.dataset.type === sourceOption?.dataset.type;
+
+                const isQuarantine =
+                    option.dataset.type === 'DEFECTIVE_RETURN';
+
+                option.disabled =
+                    !hasSource ||
+                    sameWarehouse ||
+                    (!sameType && !isQuarantine);
+            });
+
+            const selectedDestination =
+                destination.options[destination.selectedIndex];
+
+            if (selectedDestination && selectedDestination.disabled) {
+                destination.value = '';
+            }
+
+            const wh = destination.value;
+
+            location.innerHTML =
+                '<option value="">-- Chọn vị trí --</option>';
+
+            (locs[wh] || []).forEach(item => {
+                const option = document.createElement('option');
+                option.value = item.id;
+                option.textContent = item.code;
+                location.appendChild(option);
+            });
+
+            if (hasSource) {
+                quantity.max = sourceOption.dataset.available;
+            } else {
+                quantity.removeAttribute('max');
+            }
+        }
+        source.addEventListener('change', updateLocations);
+        destination.addEventListener('change', updateLocations);
+    })();
 </script>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

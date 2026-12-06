@@ -45,16 +45,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
              JOIN products p ON p.id = r.product_id
              JOIN product_lots l ON l.id = r.lot_id
              LEFT JOIN qc_inspections q ON q.id = r.qc_inspection_id
-             WHERE r.id = :id FOR UPDATE"
+                         WHERE r.id = :id
+               AND r.warehouse_id = :staff_warehouse_id
+             FOR UPDATE"
         );
-        $requestQuery->execute(['id' => $requestId]);
+
+        $requestQuery->execute([
+            'id' => $requestId,
+            'staff_warehouse_id' => staffWarehouseId(),
+        ]);
         $request = $requestQuery->fetch();
-        if ($request === false || $request['status'] !== 'WAITING_RECEIPT'
+        if (
+            $request === false || $request['status'] !== 'WAITING_RECEIPT'
             || $request['warehouse_id'] === null || $request['product_type'] !== 'FINISHED_GOODS'
             || $request['qc_status'] !== 'PASSED'
             || !in_array($request['result'], ['PASSED', 'PARTIAL'], true)
             || $request['approval_status'] !== 'APPROVED'
-            || (float) $request['passed_quantity'] <= 0) {
+            || (float) $request['passed_quantity'] <= 0
+        ) {
             throw new DomainException('Yêu cầu không còn chờ nhập hoặc lô chưa đủ điều kiện QC.');
         }
 
@@ -119,13 +127,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (stock_receipt_id, product_id, lot_id, location_id, quantity, unit_price)
              VALUES (:receipt_id, :product_id, :lot_id, :location_id, :quantity, :unit_price)"
         )->execute([
-            'receipt_id' => $receiptId,
-            'product_id' => $request['product_id'],
-            'lot_id' => $request['lot_id'],
-            'location_id' => $locationId,
-            'quantity' => $passedQuantity,
-            'unit_price' => $request['cost_price'],
-        ]);
+                    'receipt_id' => $receiptId,
+                    'product_id' => $request['product_id'],
+                    'lot_id' => $request['lot_id'],
+                    'location_id' => $locationId,
+                    'quantity' => $passedQuantity,
+                    'unit_price' => $request['cost_price'],
+                ]);
         $pdo->prepare(
             "UPDATE finished_goods_inbound_requests
              SET status = 'RECEIPT_CREATED'
@@ -172,9 +180,15 @@ try {
          JOIN product_lots l ON l.id = r.lot_id
          JOIN qc_inspections q ON q.id = r.qc_inspection_id
          JOIN warehouses w ON w.id = r.warehouse_id
-         WHERE r.id = :id AND r.status = 'WAITING_RECEIPT'"
+                 WHERE r.id = :id
+           AND r.status = 'WAITING_RECEIPT'
+           AND r.warehouse_id = :staff_warehouse_id"
     );
-    $query->execute(['id' => $requestId]);
+
+    $query->execute([
+        'id' => $requestId,
+        'staff_warehouse_id' => staffWarehouseId(),
+    ]);
     $request = $query->fetch();
     if ($request !== false) {
         $locationQuery = $pdo->prepare(
@@ -199,7 +213,8 @@ include __DIR__ . '/../../includes/navbar.php';
         <h4 class="fw-bold mb-0"><i class="fa-solid fa-box-open text-primary me-2"></i>Lập phiếu nhập thành phẩm</h4>
         <a class="btn btn-secondary" href="<?= BASE_URL ?>/pages/receipts/?type=finished">Quay lại</a>
     </div>
-    <?php if ($error): ?><div class="alert alert-danger"><?= wmsEsc($error) ?></div><?php endif; ?>
+    <?php if ($error): ?>
+        <div class="alert alert-danger"><?= wmsEsc($error) ?></div><?php endif; ?>
     <?php if ($request === false || $request === null): ?>
         <div class="alert alert-warning">Yêu cầu không tồn tại hoặc không còn ở trạng thái chờ thủ kho lập phiếu.</div>
     <?php else: ?>
@@ -207,10 +222,23 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="card-header bg-white fw-bold">Thông tin yêu cầu đã QC đạt</div>
             <div class="card-body">
                 <div class="row g-3">
-                    <div class="col-md-3"><small class="text-muted">Yêu cầu</small><div class="fw-semibold"><?= wmsEsc($request['request_code']) ?></div></div>
-                    <div class="col-md-3"><small class="text-muted">Kế hoạch / SO</small><div class="fw-semibold"><?= wmsEsc($request['plan_code']) ?> / <?= wmsEsc($request['order_code'] ?? '—') ?></div></div>
-                    <div class="col-md-3"><small class="text-muted">Thành phẩm / lô</small><div class="fw-semibold"><?= wmsEsc($request['sku'] . ' · ' . $request['lot_number']) ?></div></div>
-                    <div class="col-md-3"><small class="text-muted">Kho / số lượng đạt</small><div class="fw-semibold"><?= wmsEsc($request['warehouse_code']) ?> / <?= number_format((float) $request['passed_quantity'], 3, ',', '.') ?> <?= wmsEsc($request['unit']) ?></div></div>
+                    <div class="col-md-3"><small class="text-muted">Yêu cầu</small>
+                        <div class="fw-semibold"><?= wmsEsc($request['request_code']) ?></div>
+                    </div>
+                    <div class="col-md-3"><small class="text-muted">Kế hoạch / SO</small>
+                        <div class="fw-semibold"><?= wmsEsc($request['plan_code']) ?> /
+                            <?= wmsEsc($request['order_code'] ?? '—') ?>
+                        </div>
+                    </div>
+                    <div class="col-md-3"><small class="text-muted">Thành phẩm / lô</small>
+                        <div class="fw-semibold"><?= wmsEsc($request['sku'] . ' · ' . $request['lot_number']) ?></div>
+                    </div>
+                    <div class="col-md-3"><small class="text-muted">Kho / số lượng đạt</small>
+                        <div class="fw-semibold"><?= wmsEsc($request['warehouse_code']) ?> /
+                            <?= number_format((float) $request['passed_quantity'], 3, ',', '.') ?>
+                            <?= wmsEsc($request['unit']) ?>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -230,7 +258,9 @@ include __DIR__ . '/../../includes/navbar.php';
                     </div>
                     <div class="col-md-6">
                         <label class="form-label">Số lượng nhập</label>
-                        <input class="form-control" value="<?= wmsEsc(number_format((float) $request['passed_quantity'], 3, ',', '.') . ' ' . $request['unit']) ?>" readonly>
+                        <input class="form-control"
+                            value="<?= wmsEsc(number_format((float) $request['passed_quantity'], 3, ',', '.') . ' ' . $request['unit']) ?>"
+                            readonly>
                     </div>
                     <div class="col-12">
                         <label class="form-label" for="notes">Ghi chú</label>

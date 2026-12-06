@@ -66,6 +66,8 @@ function rawReceiptRequest(PDO $pdo, int $id, bool $lock = false): array
         );
     }
 
+    assertWarehouseAccess((int) $r['warehouse_id']);
+
     return $r;
 }
 

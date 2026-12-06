@@ -635,6 +635,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     );
                 }
 
+                assertWarehouseAccess(
+                    (int) $audit['warehouse_id']
+                );
+
                 $locationQuery = $pdo->prepare(
                     'SELECT id FROM warehouse_locations
                      WHERE id = :location_id
@@ -757,6 +761,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'Biên bản không còn ở trạng thái đang kiểm đếm.'
                     );
                 }
+
+                assertWarehouseAccess(
+                    (int) $audit['warehouse_id']
+                );
 
                 $updateItem = $pdo->prepare(
                     'UPDATE inventory_audit_items
@@ -933,7 +941,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->beginTransaction();
 
                 $auditQuery = $pdo->prepare(
-                    'SELECT audit_code, status
+                    'SELECT audit_code, warehouse_id, status
                      FROM inventory_audits
                      WHERE id = :id FOR UPDATE'
                 );
@@ -1728,6 +1736,8 @@ if ($pdo === null) {
             )->fetchAll();
         }
 
+        $staffWarehouse = staffWarehouseId();
+
         if (hasRole(ROLE_STAFF, ROLE_MANAGER)) {
 
             $auditProducts = $pdo->query(
@@ -1737,15 +1747,26 @@ if ($pdo === null) {
                  ORDER BY sku"
             )->fetchAll();
 
-            $auditLocations = $pdo->query(
+            $locationQuery = $pdo->prepare(
                 'SELECT id, warehouse_id, location_code
                  FROM warehouse_locations
-                 WHERE status = 1
-                 ORDER BY location_code'
-            )->fetchAll();
+                 WHERE status = 1'
+                . ($staffWarehouse !== null
+                    ? ' AND warehouse_id = :staff_warehouse_id'
+                    : '') .
+                ' ORDER BY location_code'
+            );
+
+            $locationQuery->execute(
+                $staffWarehouse !== null
+                ? ['staff_warehouse_id' => $staffWarehouse]
+                : []
+            );
+
+            $auditLocations = $locationQuery->fetchAll();
         }
 
-        $auditRows = $pdo->query(
+        $auditRowsQuery = $pdo->prepare(
             'SELECT a.id,
                     a.warehouse_id,
                     a.audit_code,
@@ -1794,15 +1815,26 @@ if ($pdo === null) {
                 ON p.id = ai.product_id
              LEFT JOIN product_lots l
                 ON l.id = ai.lot_id
-             LEFT JOIN warehouse_locations wl
-                ON wl.id = ai.location_id
-             ORDER BY CASE
+                          LEFT JOIN warehouse_locations wl
+                ON wl.id = ai.location_id'
+            . ($staffWarehouse !== null
+                ? ' WHERE a.warehouse_id = :staff_warehouse_id'
+                : '') .
+            ' ORDER BY CASE
                         WHEN a.status = \'WAITING_DIRECTOR\'
                         THEN 0 ELSE 1
                       END,
                       a.audit_date DESC,
                       a.id DESC'
-        )->fetchAll();
+        );
+
+        $auditRowsQuery->execute(
+            $staffWarehouse !== null
+            ? ['staff_warehouse_id' => $staffWarehouse]
+            : []
+        );
+
+        $auditRows = $auditRowsQuery->fetchAll();
 
         foreach ($auditRows as $row) {
 
@@ -2678,9 +2710,9 @@ $batchStatusLabels = [
 
                                                 <code class="audit-location">
 
-                                                                                                            <?= htmlspecialchars($item['location_code'], ENT_QUOTES, 'UTF-8') ?>
+                                                                                                                                                                                                                                                                                                <?= htmlspecialchars($item['location_code'], ENT_QUOTES, 'UTF-8') ?>
 
-                                                                                                        </code>
+                                                                                                                                                                                                                                                                                            </code>
 
                                             </td>
 

@@ -4,6 +4,7 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/wms_helpers.php';
 requirePageAccess('documents');
+$staffWarehouse = staffWarehouseId();
 
 $filterError = null;
 $type = is_string($_GET['type'] ?? null) ? $_GET['type'] : '';
@@ -94,8 +95,16 @@ if (!$pdo instanceof PDO) {
                 'COALESCE(r.receipt_date, r.created_at)',
                 ['r.receipt_code', 'r.reference_doc', 'r.receipt_type', 'w.code', 'w.name'],
                 'receipt_'
-            );
-            $query = $pdo->prepare(
+);
+
+if ($staffWarehouse !== null) {
+    $whereSql .= ($whereSql === '' ? ' WHERE ' : ' AND ')
+        . 'r.warehouse_id = :staff_warehouse_id';
+
+    $parameters['staff_warehouse_id'] = $staffWarehouse;
+}
+
+$query = $pdo->prepare(
                 "SELECT 'RECEIPT' AS document_type, r.id, r.receipt_code AS code,
                         COALESCE(r.receipt_date, r.created_at) AS doc_date,
                         r.reference_doc AS reference, r.receipt_type AS document_subtype,
@@ -118,8 +127,16 @@ if (!$pdo instanceof PDO) {
                 'COALESCE(i.issue_date, i.created_at)',
                 ['i.issue_code', 'i.reference_doc', 'i.issue_type', 'w.code', 'w.name'],
                 'issue_'
-            );
-            $query = $pdo->prepare(
+);
+
+if ($staffWarehouse !== null) {
+    $whereSql .= ($whereSql === '' ? ' WHERE ' : ' AND ')
+        . 'i.warehouse_id = :staff_warehouse_id';
+
+    $parameters['staff_warehouse_id'] = $staffWarehouse;
+}
+
+$query = $pdo->prepare(
                 "SELECT 'ISSUE' AS document_type, i.id, i.issue_code AS code,
                         COALESCE(i.issue_date, i.created_at) AS doc_date,
                         i.reference_doc AS reference, i.issue_type AS document_subtype,

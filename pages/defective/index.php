@@ -8,6 +8,61 @@ requirePageAccess('defective');
 $pdo = Database::getConnection();
 $canCreate = hasRole(ROLE_MANAGER, ROLE_STAFF, ROLE_QC, ROLE_PROCUREMENT, ROLE_WORKSHOP, ROLE_SALES);
 $canManage = hasRole(ROLE_MANAGER);
+$staffWarehouse = staffWarehouseId();
+
+$defectiveScope = '';
+$defectiveParams = [];
+
+if ($staffWarehouse !== null) {
+    $defectiveScope = "
+        (
+            d.source_warehouse_id = :defect_source
+            OR EXISTS (
+                SELECT 1
+                FROM stock_transfers st
+                WHERE st.defective_return_id = d.id
+                  AND st.to_warehouse_id = :defect_destination
+                  AND st.status = 'COMPLETED'
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM stock_receipts sr
+                WHERE sr.reference_doc = d.record_code
+                  AND sr.receipt_type = 'DEFECTIVE_RETURN'
+                  AND sr.warehouse_id = :defect_receipt
+                  AND sr.status IN ('PENDING', 'RECEIVED')
+            )
+        )
+    ";
+
+    $defectiveParams = [
+        'defect_source' => $staffWarehouse,
+        'defect_destination' => $staffWarehouse,
+        'defect_receipt' => $staffWarehouse,
+    ];
+}
+
+$assertDefectiveRecordAccess = static function (PDO $pdo, int $recordId) use ($staffWarehouse, $defectiveScope, $defectiveParams): void {
+    if ($staffWarehouse === null) {
+        return;
+    }
+
+    $query = $pdo->prepare(
+        'SELECT d.id
+         FROM defective_returns d
+         WHERE d.id = :record_id AND ' . $defectiveScope
+    );
+
+    $query->execute(
+        ['record_id' => $recordId] + $defectiveParams
+    );
+
+    if (!$query->fetchColumn()) {
+        throw new DomainException(
+            'Bạn không có quyền xử lý hồ sơ hàng lỗi của kho này.'
+        );
+    }
+};
 $flashType = null;
 $flashText = null;
 $dispositions = [
@@ -19,13 +74,7 @@ $dispositions = [
     'MULTIPLE' => 'Nhiều phương án',
 ];
 $documentTypes = ['RECEIPT', 'ISSUE', 'TRANSFER'];
-$findCompletedDocumentQuantity = static function (
-    PDO $pdo,
-    array $record,
-    string $disposition,
-    string $documentType,
-    string $documentCode
-): float {
+$findCompletedDocumentQuantity = static function (PDO $pdo, array $record, string $disposition, string $documentType, string $documentCode): float {
     if ($record['lot_id'] === null) {
         throw new DomainException('Hồ sơ chưa xác định lô không thể liên kết chứng từ tồn kho; cần xác minh và gắn lô trước.');
     }
@@ -125,14 +174,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $reference = trim(is_string($_POST['reference_doc'] ?? null) ? $_POST['reference_doc'] : '');
             $reason = trim(is_string($_POST['reason'] ?? null) ? $_POST['reason'] : '');
             $notes = trim(is_string($_POST['notes'] ?? null) ? $_POST['notes'] : '');
-            if (!in_array($sourceType, $allowedSources, true) || $productId === false || $quantity === false
+            if (
+                !in_array($sourceType, $allowedSources, true) || $productId === false || $quantity === false
                 || $lotId === false || $warehouseId === false || $locationId === false
                 || mb_strlen($reference, 'UTF-8') > 50 || $reason === '' || mb_strlen($reason, 'UTF-8') > 2000
-                || mb_strlen($notes, 'UTF-8') > 2000) {
+                || mb_strlen($notes, 'UTF-8') > 2000
+            ) {
                 throw new DomainException('Thông tin ghi nhận hàng lỗi/trả về không hợp lệ.');
             }
             if (($warehouseId === null) !== ($locationId === null)) {
                 throw new DomainException('Kho và vị trí phải được chọn cùng nhau.');
+            }
+
+            if ($staffWarehouse !== null) {
+                if ($warehouseId === null) {
+                    throw new DomainException('Vui lòng chọn kho và vị trí phụ trách.');
+                }
+
+                assertWarehouseAccess((int) $warehouseId);
             }
             if ($sourceType === 'WAREHOUSE_DEFECTIVE' && ($warehouseId === null || $locationId === null)) {
                 throw new DomainException('Hàng lỗi tại kho cần ghi rõ kho và vị trí nguồn.');
@@ -166,18 +225,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                          :warehouse_id, :location_id, :quantity, 'PENDING_QC',
                          'OPEN', :reason, :notes, :created_by)"
             )->execute([
-                'code' => $code,
-                'source_type' => $sourceType,
-                'reference_doc' => $reference !== '' ? $reference : null,
-                'product_id' => $productId,
-                'lot_id' => $lotId,
-                'warehouse_id' => $warehouseId,
-                'location_id' => $locationId,
-                'quantity' => $quantity,
-                'reason' => $reason,
-                'notes' => $notes !== '' ? $notes : null,
-                'created_by' => $userId,
-            ]);
+                        'code' => $code,
+                        'source_type' => $sourceType,
+                        'reference_doc' => $reference !== '' ? $reference : null,
+                        'product_id' => $productId,
+                        'lot_id' => $lotId,
+                        'warehouse_id' => $warehouseId,
+                        'location_id' => $locationId,
+                        'quantity' => $quantity,
+                        'reason' => $reason,
+                        'notes' => $notes !== '' ? $notes : null,
+                        'created_by' => $userId,
+                    ]);
             $recordId = (int) $pdo->lastInsertId();
             logStatusHistory($pdo, 'DEFECTIVE_RETURN', $code, null, 'OPEN', 'Kho');
             logAudit($pdo, 'CREATE', 'DEFECTIVE_RETURN', (string) $recordId, ['code' => $code, 'quantity' => $quantity]);
@@ -193,9 +252,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $rejected = filter_var($_POST['rejected_quantity'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1000000000]]);
             $disposition = is_string($_POST['disposition'] ?? null) ? $_POST['disposition'] : '';
             $defectReason = trim(is_string($_POST['defect_reason'] ?? null) ? $_POST['defect_reason'] : '');
-            if ($recordId === false || $passed === false || $rejected === false
+            if (
+                $recordId === false || $passed === false || $rejected === false
                 || !array_key_exists($disposition, $dispositions) || $disposition === 'MULTIPLE'
-                || mb_strlen($defectReason, 'UTF-8') > 2000) {
+                || mb_strlen($defectReason, 'UTF-8') > 2000
+            ) {
                 throw new DomainException('Thông tin kết quả QA/QC không hợp lệ.');
             }
             $recordQuery = $pdo->prepare('SELECT * FROM defective_returns WHERE id = :id FOR UPDATE');
@@ -216,15 +277,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  VALUES (:qc_code, 'CUSTOMER_RETURN', :reference_code, :inspector_id, NOW(),
                          :result, :passed, :rejected, :defect_reason, :notes, 'APPROVED')"
             )->execute([
-                'qc_code' => $qcCode,
-                'reference_code' => $record['record_code'],
-                'inspector_id' => $userId,
-                'result' => $result,
-                'passed' => $passed,
-                'rejected' => $rejected,
-                'defect_reason' => $defectReason !== '' ? $defectReason : null,
-                'notes' => 'Kiểm định hàng lỗi/trả về ' . $record['record_code'],
-            ]);
+                        'qc_code' => $qcCode,
+                        'reference_code' => $record['record_code'],
+                        'inspector_id' => $userId,
+                        'result' => $result,
+                        'passed' => $passed,
+                        'rejected' => $rejected,
+                        'defect_reason' => $defectReason !== '' ? $defectReason : null,
+                        'notes' => 'Kiểm định hàng lỗi/trả về ' . $record['record_code'],
+                    ]);
             $inspectionId = (int) $pdo->lastInsertId();
             $pdo->prepare(
                 "UPDATE defective_returns
@@ -255,14 +316,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $recordQuery->execute(['id' => $recordId]);
             $record = $recordQuery->fetch();
-            if ($record === false || $record['status'] !== 'QC_DONE'
+            if (
+                $record === false || $record['status'] !== 'QC_DONE'
                 || $record['source_type'] !== 'CUSTOMER_RETURN'
                 || !in_array($record['qc_result'], ['PASSED', 'PARTIAL'], true)
                 || $record['approval_status'] !== 'APPROVED'
                 || $record['lot_id'] === null
-                || (float) $record['passed_quantity'] <= 0) {
+                || (float) $record['passed_quantity'] <= 0
+            ) {
                 throw new DomainException('Chỉ hàng khách trả có lô xác định và kết quả QC đạt mới được lập phiếu tái nhập.');
             }
+            $assertDefectiveRecordAccess($pdo, (int) $recordId);
+            assertWarehouseAccess((int) $warehouseId);
             $warehouseQuery = $pdo->prepare(
                 "SELECT id FROM warehouses
                  WHERE id = :id AND type = 'FINISHED_GOODS' AND status = 'ACTIVE' AND is_audit_locked = 0 FOR UPDATE"
@@ -304,9 +369,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  FROM defective_return_dispositions WHERE defective_return_id = :id'
             );
             $allocatedQuery->execute(['id' => $recordId]);
-            if ((float) $allocatedQuery->fetchColumn()
+            if (
+                (float) $allocatedQuery->fetchColumn()
                 + sumPendingDefectiveDispositionQuantity($pdo, (int) $recordId)
-                + $quantity > (float) $record['quantity'] + 0.0005) {
+                + $quantity > (float) $record['quantity'] + 0.0005
+            ) {
                 throw new DomainException('Phiếu tái nhập cộng các chứng từ khác đang xử lý vượt tổng lượng hồ sơ.');
             }
             $receiptCode = generateDocCode('PN-TH');
@@ -317,26 +384,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  VALUES (:code, 'DEFECTIVE_RETURN', :reference_doc, :qc_id, :warehouse_id,
                          :created_by, 'PENDING', :notes)"
             )->execute([
-                'code' => $receiptCode,
-                'reference_doc' => $record['record_code'],
-                'qc_id' => $record['qc_inspection_id'],
-                'warehouse_id' => $warehouseId,
-                'created_by' => $userId,
-                'notes' => 'Tái nhập hàng khách trả; giữ nguyên lô gốc ' . $record['lot_id'] . '.',
-            ]);
+                        'code' => $receiptCode,
+                        'reference_doc' => $record['record_code'],
+                        'qc_id' => $record['qc_inspection_id'],
+                        'warehouse_id' => $warehouseId,
+                        'created_by' => $userId,
+                        'notes' => 'Tái nhập hàng khách trả; giữ nguyên lô gốc ' . $record['lot_id'] . '.',
+                    ]);
             $receiptId = (int) $pdo->lastInsertId();
             $pdo->prepare(
                 'INSERT INTO stock_receipt_items
                     (stock_receipt_id, product_id, lot_id, location_id, quantity, unit_price)
                  VALUES (:receipt_id, :product_id, :lot_id, :location_id, :quantity, :unit_price)'
             )->execute([
-                'receipt_id' => $receiptId,
-                'product_id' => $record['product_id'],
-                'lot_id' => $record['lot_id'],
-                'location_id' => $locationId,
-                'quantity' => $quantity,
-                'unit_price' => $product['unit_cost'],
-            ]);
+                        'receipt_id' => $receiptId,
+                        'product_id' => $record['product_id'],
+                        'lot_id' => $record['lot_id'],
+                        'location_id' => $locationId,
+                        'quantity' => $quantity,
+                        'unit_price' => $product['unit_cost'],
+                    ]);
             logStatusHistory($pdo, 'STOCK_RECEIPT', $receiptCode, null, 'PENDING', 'Kho');
             logAudit($pdo, 'CREATE_RETURN_RECEIPT', 'DEFECTIVE_RETURN', (string) $recordId, [
                 'receipt_code' => $receiptCode,
@@ -353,8 +420,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $inventoryId = filter_var($_POST['inventory_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             $disposition = is_string($_POST['disposition'] ?? null) ? $_POST['disposition'] : '';
             $quantity = wmsParseQuantity($_POST['quantity'] ?? null);
-            if ($recordId === false || $inventoryId === false || $quantity === null
-                || !in_array($disposition, ['RETURN_TO_SUPPLIER', 'REWORK_WORKSHOP', 'DISPOSED'], true)) {
+            if (
+                $recordId === false || $inventoryId === false || $quantity === null
+                || !in_array($disposition, ['RETURN_TO_SUPPLIER', 'REWORK_WORKSHOP', 'DISPOSED'], true)
+            ) {
                 throw new DomainException('Thông tin phiếu xuất xử lý hàng lỗi không hợp lệ.');
             }
             $recordQuery = $pdo->prepare(
@@ -367,8 +436,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($record === false || $record['status'] !== 'QC_DONE' || $record['lot_id'] === null) {
                 throw new DomainException('Chỉ hồ sơ đã qua QC và có lô xác định mới được lập phiếu xuất.');
             }
-            if ($disposition === 'RETURN_TO_SUPPLIER'
-                && ($record['source_type'] !== 'SUPPLIER_RETURN' || $record['product_type'] !== 'RAW_MATERIAL')) {
+            $assertDefectiveRecordAccess($pdo, (int) $recordId);
+            if (
+                $disposition === 'RETURN_TO_SUPPLIER'
+                && ($record['source_type'] !== 'SUPPLIER_RETURN' || $record['product_type'] !== 'RAW_MATERIAL')
+            ) {
                 throw new DomainException('Chỉ nguyên liệu trả nhà cung cấp mới dùng phương án trả NCC.');
             }
             $stockQuery = $pdo->prepare(
@@ -382,23 +454,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $stockQuery->execute(['id' => $inventoryId]);
             $stock = $stockQuery->fetch();
-            if ($stock === false || (int) $stock['product_id'] !== (int) $record['product_id']
+            if (
+                $stock === false || (int) $stock['product_id'] !== (int) $record['product_id']
                 || (int) $stock['lot_id'] !== (int) $record['lot_id']
                 || $stock['warehouse_status'] !== 'ACTIVE' || (int) $stock['is_audit_locked'] === 1
                 || !in_array($stock['warehouse_type'], [$record['product_type'], 'DEFECTIVE_RETURN'], true)
                 || (int) $stock['location_status'] !== 1
-                || (float) $stock['quantity'] - (float) $stock['reserved_quantity'] + 0.0005 < $quantity) {
+                || (float) $stock['quantity'] - (float) $stock['reserved_quantity'] + 0.0005 < $quantity
+            ) {
                 throw new DomainException('Tồn khả dụng không khớp sản phẩm/lô hồ sơ hoặc kho đang khóa kiểm kê.');
             }
+            assertWarehouseAccess((int) $stock['warehouse_id']);
             $usedQuery = $pdo->prepare(
                 'SELECT COALESCE(SUM(quantity), 0)
                  FROM defective_return_dispositions WHERE defective_return_id = :id'
             );
             $usedQuery->execute(['id' => $recordId]);
-            if ((float) $usedQuery->fetchColumn()
+            if (
+                (float) $usedQuery->fetchColumn()
                 + sumPendingDefectiveDispositionQuantity($pdo, (int) $recordId)
                 + $quantity
-                > (float) $record['quantity'] + 0.0005) {
+                > (float) $record['quantity'] + 0.0005
+            ) {
                 throw new DomainException('Tổng phiếu xử lý đang chờ hoặc đã hoàn tất vượt số lượng hồ sơ.');
             }
 
@@ -411,27 +488,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  VALUES (:code, :type, :reference_doc, :warehouse_id, :created_by,
                          :return_id, :disposition, 'WAITING_APPROVAL', :notes)"
             )->execute([
-                'code' => $issueCode,
-                'type' => $issueType,
-                'reference_doc' => $record['record_code'],
-                'warehouse_id' => $stock['warehouse_id'],
-                'created_by' => $userId,
-                'return_id' => $recordId,
-                'disposition' => $disposition,
-                'notes' => 'Phiếu xử lý hồ sơ ' . $record['record_code'] . '; chờ Quản lý kho duyệt.',
-            ]);
+                        'code' => $issueCode,
+                        'type' => $issueType,
+                        'reference_doc' => $record['record_code'],
+                        'warehouse_id' => $stock['warehouse_id'],
+                        'created_by' => $userId,
+                        'return_id' => $recordId,
+                        'disposition' => $disposition,
+                        'notes' => 'Phiếu xử lý hồ sơ ' . $record['record_code'] . '; chờ Quản lý kho duyệt.',
+                    ]);
             $issueId = (int) $pdo->lastInsertId();
             $pdo->prepare(
                 'INSERT INTO stock_issue_items
                     (stock_issue_id, product_id, lot_id, location_id, requested_quantity, actual_quantity)
                  VALUES (:issue_id, :product_id, :lot_id, :location_id, :quantity, 0)'
             )->execute([
-                'issue_id' => $issueId,
-                'product_id' => $record['product_id'],
-                'lot_id' => $record['lot_id'],
-                'location_id' => $stock['location_id'],
-                'quantity' => $quantity,
-            ]);
+                        'issue_id' => $issueId,
+                        'product_id' => $record['product_id'],
+                        'lot_id' => $record['lot_id'],
+                        'location_id' => $stock['location_id'],
+                        'quantity' => $quantity,
+                    ]);
             logStatusHistory($pdo, 'STOCK_ISSUE', $issueCode, null, 'WAITING_APPROVAL', 'Kho');
             logAudit($pdo, 'CREATE_DEFECTIVE_ISSUE', 'DEFECTIVE_RETURN', (string) $recordId, [
                 'issue_code' => $issueCode,
@@ -450,9 +527,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $documentType = is_string($_POST['document_type'] ?? null) ? $_POST['document_type'] : '';
             $documentCode = trim(is_string($_POST['document_code'] ?? null) ? $_POST['document_code'] : '');
             $quantity = wmsParseQuantity($_POST['quantity'] ?? null);
-            if ($recordId === false || !isset($dispositions[$disposition]) || $disposition === 'MULTIPLE'
+            if (
+                $recordId === false || !isset($dispositions[$disposition]) || $disposition === 'MULTIPLE'
                 || !in_array($documentType, $documentTypes, true) || $documentCode === ''
-                || mb_strlen($documentCode, 'UTF-8') > 50 || $quantity === null) {
+                || mb_strlen($documentCode, 'UTF-8') > 50 || $quantity === null
+            ) {
                 throw new DomainException('Thông tin phân bổ hoặc chứng từ xử lý không hợp lệ.');
             }
             $recordQuery = $pdo->prepare('SELECT * FROM defective_returns WHERE id = :id FOR UPDATE');
@@ -462,7 +541,64 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new DomainException('Chỉ hồ sơ đã qua QA/QC mới được phân bổ phương án xử lý.');
             }
 
-            $documentQuantity = $findCompletedDocumentQuantity($pdo, $record, $disposition, $documentType, $documentCode);
+            $assertDefectiveRecordAccess($pdo, (int) $recordId);
+
+            if ($staffWarehouse !== null) {
+                if ($documentType === 'RECEIPT') {
+                    $scopeQuery = $pdo->prepare(
+                        'SELECT id FROM stock_receipts
+             WHERE receipt_code = ?
+               AND warehouse_id = ?'
+                    );
+
+                    $scopeQuery->execute([
+                        $documentCode,
+                        $staffWarehouse
+                    ]);
+
+                } elseif ($documentType === 'ISSUE') {
+                    $scopeQuery = $pdo->prepare(
+                        'SELECT id FROM stock_issues
+             WHERE issue_code = ?
+               AND warehouse_id = ?'
+                    );
+
+                    $scopeQuery->execute([
+                        $documentCode,
+                        $staffWarehouse
+                    ]);
+
+                } else {
+                    $scopeQuery = $pdo->prepare(
+                        'SELECT id FROM stock_transfers
+             WHERE transfer_code = ?
+               AND (
+                   from_warehouse_id = ?
+                   OR to_warehouse_id = ?
+               )'
+                    );
+
+                    $scopeQuery->execute([
+                        $documentCode,
+                        $staffWarehouse,
+                        $staffWarehouse
+                    ]);
+                }
+
+                if (!$scopeQuery->fetchColumn()) {
+                    throw new DomainException(
+                        'Chứng từ không thuộc phạm vi kho phụ trách.'
+                    );
+                }
+            }
+
+            $documentQuantity = $findCompletedDocumentQuantity(
+                $pdo,
+                $record,
+                $disposition,
+                $documentType,
+                $documentCode
+            );
             if ($documentQuantity <= 0) {
                 throw new DomainException('Không tìm thấy chứng từ đã hoàn tất khớp mã hồ sơ, mặt hàng, lô và phương án xử lý.');
             }
@@ -489,13 +625,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     (defective_return_id, disposition, quantity, document_type, document_code, created_by)
                  VALUES (:record_id, :disposition, :quantity, :document_type, :document_code, :created_by)'
             )->execute([
-                'record_id' => $recordId,
-                'disposition' => $disposition,
-                'quantity' => $quantity,
-                'document_type' => $documentType,
-                'document_code' => $documentCode,
-                'created_by' => $userId,
-            ]);
+                        'record_id' => $recordId,
+                        'disposition' => $disposition,
+                        'quantity' => $quantity,
+                        'document_type' => $documentType,
+                        'document_code' => $documentCode,
+                        'created_by' => $userId,
+                    ]);
             $summaryQuery = $pdo->prepare(
                 'SELECT COUNT(DISTINCT disposition), MIN(disposition)
                  FROM defective_return_dispositions WHERE defective_return_id = :id'
@@ -550,6 +686,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($record === false || $record['status'] !== 'QC_DONE' || $record['disposition'] === 'PENDING_QC') {
                 throw new DomainException('Chỉ hồ sơ đã QC mới được đóng.');
             }
+            $assertDefectiveRecordAccess($pdo, (int) $recordId);
             $allocationsQuery = $pdo->prepare(
                 'SELECT disposition, quantity, document_type, document_code
                  FROM defective_return_dispositions
@@ -618,54 +755,189 @@ $inventoryPositions = [];
 $loadError = null;
 if ($pdo instanceof PDO) {
     try {
-        $records = $pdo->query(
-            'SELECT d.id, d.record_code, d.source_type, d.reference_doc, d.product_id, d.lot_id,
-                    d.quantity, d.disposition,
-                    d.status, d.reason, d.notes, d.created_at, p.sku, p.name AS product_name,
-                    l.lot_number, w.code AS warehouse_code, wl.location_code, q.qc_code,
-                    q.passed_quantity, q.rejected_quantity,
-                    (SELECT COALESCE(SUM(dd.quantity), 0)
-                     FROM defective_return_dispositions dd WHERE dd.defective_return_id = d.id) AS allocated_quantity,
-                    (SELECT COALESCE(SUM(ri.quantity), 0)
-                     FROM stock_receipts rr JOIN stock_receipt_items ri ON ri.stock_receipt_id = rr.id
-                     WHERE rr.receipt_type = \'DEFECTIVE_RETURN\' AND rr.reference_doc = d.record_code
-                       AND rr.qc_inspection_id = d.qc_inspection_id
-                       AND rr.status IN (\'PENDING\', \'RECEIVED\')) AS restock_created_quantity,
-                    cu.fullname AS creator, pu.fullname AS processor
-             FROM defective_returns d
-             JOIN products p ON p.id = d.product_id
-             LEFT JOIN product_lots l ON l.id = d.lot_id
-             LEFT JOIN warehouses w ON w.id = d.source_warehouse_id
-             LEFT JOIN warehouse_locations wl ON wl.id = d.source_location_id
-             LEFT JOIN qc_inspections q ON q.id = d.qc_inspection_id
-             JOIN users cu ON cu.id = d.created_by
-             LEFT JOIN users pu ON pu.id = d.processed_by
-             ORDER BY d.id DESC LIMIT 100'
-        )->fetchAll();
-        $allocationRows = $pdo->query(
-            'SELECT defective_return_id, disposition, quantity, document_type, document_code
-             FROM defective_return_dispositions
-             ORDER BY defective_return_id, id'
-        )->fetchAll();
-        foreach ($allocationRows as $allocation) {
-            $allocationsByRecord[(int) $allocation['defective_return_id']][] = $allocation;
+        $recordSql = "
+    SELECT d.id, d.record_code, d.source_type,
+           d.reference_doc, d.product_id, d.lot_id,
+           d.quantity, d.disposition,
+           d.status, d.reason, d.notes, d.created_at,
+           p.sku, p.name AS product_name,
+           l.lot_number,
+           w.code AS warehouse_code,
+           wl.location_code,
+           q.qc_code,
+           q.passed_quantity,
+           q.rejected_quantity,
+
+           (
+               SELECT COALESCE(SUM(dd.quantity), 0)
+               FROM defective_return_dispositions dd
+               WHERE dd.defective_return_id = d.id
+           ) AS allocated_quantity,
+
+           (
+               SELECT COALESCE(SUM(ri.quantity), 0)
+               FROM stock_receipts rr
+               JOIN stock_receipt_items ri
+                 ON ri.stock_receipt_id = rr.id
+               WHERE rr.receipt_type = 'DEFECTIVE_RETURN'
+                 AND rr.reference_doc = d.record_code
+                 AND rr.qc_inspection_id = d.qc_inspection_id
+                 AND rr.status IN ('PENDING', 'RECEIVED')
+           ) AS restock_created_quantity,
+
+           cu.fullname AS creator,
+           pu.fullname AS processor
+
+    FROM defective_returns d
+    JOIN products p ON p.id = d.product_id
+    LEFT JOIN product_lots l ON l.id = d.lot_id
+    LEFT JOIN warehouses w ON w.id = d.source_warehouse_id
+    LEFT JOIN warehouse_locations wl ON wl.id = d.source_location_id
+    LEFT JOIN qc_inspections q ON q.id = d.qc_inspection_id
+    JOIN users cu ON cu.id = d.created_by
+    LEFT JOIN users pu ON pu.id = d.processed_by
+";
+
+        if ($staffWarehouse !== null) {
+            $recordSql .= ' WHERE ' . $defectiveScope;
         }
-        $products = $pdo->query('SELECT id, sku, name FROM products ORDER BY sku')->fetchAll();
-        $lots = $pdo->query('SELECT l.id, l.product_id, l.lot_number FROM product_lots l ORDER BY l.id DESC')->fetchAll();
-        $warehouses = $pdo->query("SELECT id, code, name, type FROM warehouses WHERE status = 'ACTIVE' AND is_audit_locked = 0 ORDER BY code")->fetchAll();
-        $locations = $pdo->query('SELECT id, warehouse_id, location_code FROM warehouse_locations ORDER BY location_code')->fetchAll();
-        $inventoryPositions = $pdo->query(
-            "SELECT i.id, i.warehouse_id, i.location_id, i.product_id, i.lot_id,
-                    i.quantity - i.reserved_quantity AS available, w.code AS warehouse_code,
-                    wl.location_code, l.lot_number, p.sku, p.name AS product_name, p.unit
-             FROM inventory i
-             JOIN warehouses w ON w.id = i.warehouse_id AND w.status = 'ACTIVE' AND w.is_audit_locked = 0
-             JOIN warehouse_locations wl ON wl.id = i.location_id AND wl.status = 1
-             JOIN products p ON p.id = i.product_id
-             JOIN product_lots l ON l.id = i.lot_id
-             WHERE i.quantity > i.reserved_quantity
-             ORDER BY w.code, p.sku, l.lot_number"
+
+        $recordSql .= ' ORDER BY d.id DESC LIMIT 100';
+
+        $recordQuery = $pdo->prepare($recordSql);
+        $recordQuery->execute($defectiveParams);
+        $records = $recordQuery->fetchAll();
+
+        $allocationSql = "
+    SELECT dd.defective_return_id,
+           dd.disposition,
+           dd.quantity,
+           dd.document_type,
+           dd.document_code
+    FROM defective_return_dispositions dd
+    JOIN defective_returns d
+      ON d.id = dd.defective_return_id
+";
+
+        if ($staffWarehouse !== null) {
+            $allocationSql .= ' WHERE ' . $defectiveScope;
+        }
+
+        $allocationSql .= ' ORDER BY dd.defective_return_id, dd.id';
+
+        $allocationQuery = $pdo->prepare($allocationSql);
+        $allocationQuery->execute($defectiveParams);
+        $allocationRows = $allocationQuery->fetchAll();
+
+        foreach ($allocationRows as $allocation) {
+            $allocationsByRecord[
+                (int) $allocation['defective_return_id']
+            ][] = $allocation;
+        }
+
+        $products = $pdo->query(
+            'SELECT id, sku, name FROM products ORDER BY sku'
         )->fetchAll();
+
+        $lotSql = '
+    SELECT l.id, l.product_id, l.lot_number
+    FROM product_lots l
+';
+
+        $lotParams = [];
+
+        if ($staffWarehouse !== null) {
+            $lotSql .= '
+        WHERE EXISTS (
+            SELECT 1 FROM inventory i
+            WHERE i.lot_id = l.id
+              AND i.warehouse_id = :warehouse_id
+        )
+    ';
+
+            $lotParams['warehouse_id'] = $staffWarehouse;
+        }
+
+        $lotSql .= ' ORDER BY l.id DESC';
+
+        $lotQuery = $pdo->prepare($lotSql);
+        $lotQuery->execute($lotParams);
+        $lots = $lotQuery->fetchAll();
+
+        $warehouseSql = "
+    SELECT id, code, name, type
+    FROM warehouses
+    WHERE status = 'ACTIVE'
+      AND is_audit_locked = 0
+";
+
+        $warehouseParams = [];
+
+        if ($staffWarehouse !== null) {
+            $warehouseSql .= ' AND id = :warehouse_id';
+            $warehouseParams['warehouse_id'] = $staffWarehouse;
+        }
+
+        $warehouseSql .= ' ORDER BY code';
+
+        $warehouseQuery = $pdo->prepare($warehouseSql);
+        $warehouseQuery->execute($warehouseParams);
+        $warehouses = $warehouseQuery->fetchAll();
+
+        $locationSql = '
+    SELECT id, warehouse_id, location_code
+    FROM warehouse_locations
+    WHERE 1 = 1
+';
+
+        $locationParams = [];
+
+        if ($staffWarehouse !== null) {
+            $locationSql .= ' AND warehouse_id = :warehouse_id';
+            $locationParams['warehouse_id'] = $staffWarehouse;
+        }
+
+        $locationSql .= ' ORDER BY location_code';
+
+        $locationQuery = $pdo->prepare($locationSql);
+        $locationQuery->execute($locationParams);
+        $locations = $locationQuery->fetchAll();
+
+        $inventorySql = "
+    SELECT i.id, i.warehouse_id, i.location_id,
+           i.product_id, i.lot_id,
+           i.quantity - i.reserved_quantity AS available,
+           w.code AS warehouse_code,
+           wl.location_code,
+           l.lot_number,
+           p.sku,
+           p.name AS product_name,
+           p.unit
+    FROM inventory i
+    JOIN warehouses w
+      ON w.id = i.warehouse_id
+     AND w.status = 'ACTIVE'
+     AND w.is_audit_locked = 0
+    JOIN warehouse_locations wl
+      ON wl.id = i.location_id
+     AND wl.status = 1
+    JOIN products p ON p.id = i.product_id
+    JOIN product_lots l ON l.id = i.lot_id
+    WHERE i.quantity > i.reserved_quantity
+";
+
+        $inventoryParams = [];
+
+        if ($staffWarehouse !== null) {
+            $inventorySql .= ' AND i.warehouse_id = :warehouse_id';
+            $inventoryParams['warehouse_id'] = $staffWarehouse;
+        }
+
+        $inventorySql .= ' ORDER BY w.code, p.sku, l.lot_number';
+
+        $inventoryQuery = $pdo->prepare($inventorySql);
+        $inventoryQuery->execute($inventoryParams);
+        $inventoryPositions = $inventoryQuery->fetchAll();
     } catch (Throwable $e) {
         error_log('Defective return list failed: ' . $e->getMessage());
         $loadError = 'Không tải được dữ liệu hàng lỗi. Hãy kiểm tra schema.sql và migration WMS đã được áp dụng.';
@@ -678,176 +950,310 @@ include __DIR__ . '/../../includes/navbar.php';
 ?>
 <div class="page-container">
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
-        <div><h4 class="fw-bold mb-1"><i class="fa-solid fa-triangle-exclamation text-warning me-2"></i>Hàng lỗi & Trả về</h4>
-            <p class="text-muted mb-0">Ghi nhận, kiểm định và đóng hồ sơ theo dõi hàng lỗi/trả về.</p></div>
-        <?php if ($canCreate): ?><a href="#create-defect" class="btn btn-primary"><i class="fa-solid fa-plus me-1"></i>Ghi nhận</a><?php endif; ?>
+        <div>
+            <h4 class="fw-bold mb-1"><i class="fa-solid fa-triangle-exclamation text-warning me-2"></i>Hàng lỗi & Trả về
+            </h4>
+            <p class="text-muted mb-0">Ghi nhận, kiểm định và đóng hồ sơ theo dõi hàng lỗi/trả về.</p>
+        </div>
+        <?php if ($canCreate): ?><a href="#create-defect" class="btn btn-primary"><i
+                    class="fa-solid fa-plus me-1"></i>Ghi nhận</a><?php endif; ?>
     </div>
-    <?php if ($flash): ?><div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
-    <?php if ($loadError): ?><div class="alert alert-danger"><?= wmsEsc($loadError) ?></div><?php endif; ?>
-    <div class="alert alert-info">Sau khi hoàn tất giao dịch vật lý, liên kết chứng từ kho đã ghi sổ với hồ sơ này. Hệ thống đối chiếu mã hàng/lô, trạng thái và số lượng; chỉ đóng hồ sơ khi tổng lượng liên kết đủ bằng lượng đã ghi nhận.</div>
+    <?php if ($flash): ?>
+        <div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
+    <?php if ($loadError): ?>
+        <div class="alert alert-danger"><?= wmsEsc($loadError) ?></div><?php endif; ?>
+    <div class="alert alert-info">Sau khi hoàn tất giao dịch vật lý, liên kết chứng từ kho đã ghi sổ với hồ sơ này. Hệ
+        thống đối chiếu mã hàng/lô, trạng thái và số lượng; chỉ đóng hồ sơ khi tổng lượng liên kết đủ bằng lượng đã ghi
+        nhận.</div>
     <div class="table-responsive bg-white border rounded shadow-sm mb-4">
         <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Mã hồ sơ</th><th>Nguồn / căn cứ</th><th>Sản phẩm / lô</th><th>SL</th><th>Kho / vị trí</th><th>QC</th><th>Phương án</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
-            <tbody>
-            <?php foreach ($records as $record): ?>
+            <thead class="table-light">
                 <tr>
-                    <td class="fw-semibold"><?= wmsEsc($record['record_code']) ?><div class="small text-muted"><?= wmsEsc(formatDateTime($record['created_at'])) ?></div></td>
-                    <td><?= wmsEsc($record['source_type']) ?><div class="small text-muted"><?= wmsEsc($record['reference_doc'] ?? '—') ?></div></td>
-                    <td><?= wmsEsc($record['sku'] . ' · ' . $record['product_name']) ?><div class="small text-muted"><?= wmsEsc($record['lot_number'] ?? 'Chưa gắn lô') ?></div></td>
-                    <td><?= (int) $record['quantity'] ?></td><td><?= wmsEsc($record['warehouse_code'] ?? '—') ?> / <?= wmsEsc($record['location_code'] ?? '—') ?></td>
-                    <td><?= wmsEsc($record['qc_code'] ?? 'Chờ QC') ?></td>
-                    <td><?= wmsEsc($dispositions[$record['disposition']] ?? $record['disposition']) ?></td>
-                    <td><span class="badge text-bg-<?= $record['status'] === 'COMPLETED' ? 'success' : ($record['status'] === 'OPEN' ? 'warning' : 'secondary') ?>"><?= wmsEsc($record['status']) ?></span></td>
-                    <td class="text-nowrap">
-                        <?php if ($record['status'] === 'OPEN' && hasRole(ROLE_QC)): ?>
-                            <details><summary class="btn btn-sm btn-outline-primary">Kiểm định</summary>
-                                <form method="post" class="border rounded p-2 mt-1 bg-white">
-                                    <?= csrfField() ?><input type="hidden" name="action" value="qc"><input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
-                                    <label class="form-label small">Số lượng đạt</label><input class="form-control form-control-sm mb-1" type="number" min="0" max="<?= (int) $record['quantity'] ?>" name="passed_quantity" value="0" required>
-                                    <label class="form-label small">Số lượng không đạt</label><input class="form-control form-control-sm mb-1" type="number" min="0" max="<?= (int) $record['quantity'] ?>" name="rejected_quantity" value="<?= (int) $record['quantity'] ?>" required>
-                                    <label class="form-label small">Phương án QC đề xuất</label><select class="form-select form-select-sm mb-1" name="disposition" required><?php foreach ($dispositions as $value => $label): if ($value === 'MULTIPLE') continue; ?><option value="<?= wmsEsc($value) ?>"><?= wmsEsc($label) ?></option><?php endforeach; ?></select>
-                                    <label class="form-label small">Lý do / ghi nhận QC</label><textarea class="form-control form-control-sm mb-2" name="defect_reason" rows="2" maxlength="2000"></textarea>
-                                    <button class="btn btn-sm btn-primary">Lưu kiểm định</button>
-                                </form>
-                            </details>
-                        <?php endif; ?>
-                        <?php if ($record['status'] === 'QC_DONE' && (hasRole(ROLE_MANAGER, ROLE_STAFF) || $canManage)): ?>
-                            <?php $allocated = (float) $record['allocated_quantity']; ?>
-                            <span class="small d-block mb-1">Phân bổ: <?= wmsEsc(number_format($allocated, 3)) ?> / <?= (int) $record['quantity'] ?></span>
-                            <?php
-                            $passedQuantity = (float) ($record['passed_quantity'] ?? 0);
-                            $restockCreatedQuantity = (float) $record['restock_created_quantity'];
-                            $restockRemaining = max(0, $passedQuantity - $restockCreatedQuantity);
-                            ?>
-                            <?php if ($record['source_type'] === 'CUSTOMER_RETURN' && $restockRemaining > 0.0005 && $record['lot_id'] !== null): ?>
-                                <details class="mb-1">
-                                    <summary class="btn btn-sm btn-outline-success">Lập phiếu tái nhập</summary>
-                                    <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
-                                        <?= csrfField() ?><input type="hidden" name="action" value="create_return_receipt"><input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
-                                        <label class="form-label small">Kho thành phẩm</label>
-                                        <select class="form-select form-select-sm mb-1" name="warehouse_id" required>
-                                            <option value="">-- Chọn kho --</option>
-                                            <?php foreach ($warehouses as $warehouse): if ($warehouse['type'] !== 'FINISHED_GOODS') continue; ?>
-                                                <option value="<?= (int) $warehouse['id'] ?>"><?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                        <label class="form-label small">Vị trí nhập (chọn vị trí thuộc kho đã chọn)</label>
-                                        <select class="form-select form-select-sm mb-1" name="location_id" required>
-                                            <option value="">-- Chọn vị trí --</option>
-                                            <?php foreach ($locations as $location): ?>
-                                                <option value="<?= (int) $location['id'] ?>"><?= wmsEsc($location['location_code'] . ' · kho #' . $location['warehouse_id']) ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                        <label class="form-label small">Số lượng (QC đạt còn tái nhập được: <?= wmsEsc(number_format($restockRemaining, 3)) ?>)</label>
-                                        <input class="form-control form-control-sm mb-2" type="number" name="quantity" min="0.001" max="<?= wmsEsc(number_format($restockRemaining, 3, '.', '')) ?>" step="0.001" required>
-                                        <button class="btn btn-sm btn-success">Tạo phiếu chờ duyệt</button>
-                                    </form>
-                                </details>
-                            <?php endif; ?>
-                            <?php
-                            $matchingInventory = array_values(array_filter($inventoryPositions, static function (array $position) use ($record): bool {
-                                return (int) $position['product_id'] === (int) $record['product_id']
-                                    && (int) $position['lot_id'] === (int) $record['lot_id'];
-                            }));
-                            ?>
-                            <?php if ($record['lot_id'] !== null && $matchingInventory !== []): ?>
-                                <details class="mb-1">
-                                    <summary class="btn btn-sm btn-outline-warning">Lập phiếu xuất xử lý</summary>
-                                    <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
-                                        <?= csrfField() ?><input type="hidden" name="action" value="create_defective_issue"><input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
-                                        <label class="form-label small">Phương án xử lý</label>
-                                        <select class="form-select form-select-sm mb-1" name="disposition" required>
-                                            <?php foreach (['RETURN_TO_SUPPLIER' => $dispositions['RETURN_TO_SUPPLIER'], 'REWORK_WORKSHOP' => $dispositions['REWORK_WORKSHOP'], 'DISPOSED' => $dispositions['DISPOSED']] as $value => $label): ?>
-                                                <?php if ($value === 'RETURN_TO_SUPPLIER' && $record['source_type'] !== 'SUPPLIER_RETURN') continue; ?>
-                                                <option value="<?= wmsEsc($value) ?>"><?= wmsEsc($label) ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                        <label class="form-label small">Tồn nguồn · lô · vị trí</label>
-                                        <select class="form-select form-select-sm mb-1" name="inventory_id" required>
-                                            <option value="">-- Chọn tồn nguồn --</option>
-                                            <?php foreach ($matchingInventory as $position): ?>
-                                                <option value="<?= (int) $position['id'] ?>"><?= wmsEsc($position['warehouse_code'] . ' / ' . $position['location_code'] . ' · ' . $position['lot_number'] . ' · còn ' . $position['available'] . ' ' . $position['unit']) ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                        <label class="form-label small">Số lượng</label>
-                                        <input class="form-control form-control-sm mb-2" type="number" name="quantity" min="0.001" max="<?= (int) $record['quantity'] ?>" step="0.001" required>
-                                        <button class="btn btn-sm btn-warning">Tạo phiếu chờ duyệt</button>
-                                    </form>
-                                </details>
-                            <?php endif; ?>
-                            <?php if ($allocated + 0.0005 < (float) $record['quantity'] && $record['lot_id'] !== null): ?>
-                                <details class="mb-1">
-                                    <summary class="btn btn-sm btn-outline-primary">Liên kết chứng từ</summary>
-                                    <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
-                                        <?= csrfField() ?><input type="hidden" name="action" value="allocate"><input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
-                                        <label class="form-label small">Phương án xử lý</label>
-                                        <select class="form-select form-select-sm mb-1" name="disposition" required>
-                                            <?php foreach ($dispositions as $value => $label): if (in_array($value, ['PENDING_QC', 'MULTIPLE'], true)) continue; ?>
-                                                <option value="<?= wmsEsc($value) ?>"><?= wmsEsc($label) ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                        <label class="form-label small">Loại chứng từ đã hoàn tất</label>
-                                        <select class="form-select form-select-sm mb-1" name="document_type" required>
-                                            <option value="RECEIPT">Phiếu nhập hàng trả lại</option>
-                                            <option value="ISSUE">Phiếu xuất trả NCC / bàn giao xưởng / hủy</option>
-                                            <option value="TRANSFER">Điều chuyển đến kho cách ly</option>
-                                        </select>
-                                        <label class="form-label small">Mã chứng từ</label>
-                                        <input class="form-control form-control-sm mb-1" name="document_code" maxlength="50" required>
-                                        <label class="form-label small">Số lượng trên hồ sơ này</label>
-                                        <input class="form-control form-control-sm mb-2" type="number" name="quantity" min="0.001" max="<?= max(0.001, (float) $record['quantity'] - $allocated) ?>" step="0.001" required>
-                                        <button class="btn btn-sm btn-primary">Liên kết</button>
-                                    </form>
-                                </details>
-                            <?php elseif ($allocated + 0.0005 < (float) $record['quantity']): ?>
-                                <span class="small text-danger d-block">Chưa thể liên kết chứng từ tồn kho khi chưa xác định lô.</span>
-                            <?php endif; ?>
-                            <?php if ($allocated + 0.0005 >= (float) $record['quantity']): ?>
-                                <form method="post" onsubmit="return confirm('Đóng hồ sơ sau khi đối chiếu đủ số lượng chứng từ?');">
-                                    <?= csrfField() ?><input type="hidden" name="action" value="complete"><input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
-                                    <button class="btn btn-sm btn-success">Đóng hồ sơ</button>
-                                </form>
-                            <?php endif; ?>
-                        <?php endif; ?>
-                        <?php if (in_array($record['status'], ['OPEN', 'QC_DONE'], true) && ($canManage || hasRole(ROLE_QC))): ?>
-                            <form method="post" class="d-inline" onsubmit="const r=prompt('Lý do hủy:'); if(!r)return false; this.cancel_reason.value=r; return true;">
-                                <?= csrfField() ?><input type="hidden" name="action" value="reject"><input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>"><input type="hidden" name="cancel_reason">
-                                <button class="btn btn-sm btn-outline-danger">Hủy</button>
-                            </form>
-                        <?php endif; ?>
-                    </td>
+                    <th>Mã hồ sơ</th>
+                    <th>Nguồn / căn cứ</th>
+                    <th>Sản phẩm / lô</th>
+                    <th>SL</th>
+                    <th>Kho / vị trí</th>
+                    <th>QC</th>
+                    <th>Phương án</th>
+                    <th>Trạng thái</th>
+                    <th>Thao tác</th>
                 </tr>
-                <?php if (!empty($allocationsByRecord[(int) $record['id']])): ?>
-                    <tr class="table-light"><td colspan="9" class="small">
-                        <strong>Chứng từ liên kết:</strong>
-                        <?php foreach ($allocationsByRecord[(int) $record['id']] as $allocation): ?>
-                            <span class="badge text-bg-secondary me-1"><?= wmsEsc($dispositions[$allocation['disposition']] ?? $allocation['disposition']) ?> · <?= wmsEsc($allocation['document_code']) ?> · <?= wmsEsc(number_format((float) $allocation['quantity'], 3)) ?></span>
-                        <?php endforeach; ?>
-                    </td></tr>
-                <?php endif; ?>
-                <?php if ($record['reason'] !== '' || $record['notes'] !== ''): ?><tr class="table-light"><td colspan="9" class="small"><strong>Lý do:</strong> <?= wmsEsc($record['reason']) ?> <?= $record['notes'] ? ' · ' . wmsEsc($record['notes']) : '' ?></td></tr><?php endif; ?>
-            <?php endforeach; ?>
-            <?php if ($records === []): ?><tr><td colspan="9" class="text-center text-muted py-4">Chưa có hồ sơ hàng lỗi/trả về.</td></tr><?php endif; ?>
+            </thead>
+            <tbody>
+                <?php foreach ($records as $record): ?>
+                    <tr>
+                        <td class="fw-semibold"><?= wmsEsc($record['record_code']) ?>
+                            <div class="small text-muted"><?= wmsEsc(formatDateTime($record['created_at'])) ?></div>
+                        </td>
+                        <td><?= wmsEsc($record['source_type']) ?>
+                            <div class="small text-muted"><?= wmsEsc($record['reference_doc'] ?? '—') ?></div>
+                        </td>
+                        <td><?= wmsEsc($record['sku'] . ' · ' . $record['product_name']) ?>
+                            <div class="small text-muted"><?= wmsEsc($record['lot_number'] ?? 'Chưa gắn lô') ?></div>
+                        </td>
+                        <td><?= (int) $record['quantity'] ?></td>
+                        <td><?= wmsEsc($record['warehouse_code'] ?? '—') ?> / <?= wmsEsc($record['location_code'] ?? '—') ?>
+                        </td>
+                        <td><?= wmsEsc($record['qc_code'] ?? 'Chờ QC') ?></td>
+                        <td><?= wmsEsc($dispositions[$record['disposition']] ?? $record['disposition']) ?></td>
+                        <td><span
+                                class="badge text-bg-<?= $record['status'] === 'COMPLETED' ? 'success' : ($record['status'] === 'OPEN' ? 'warning' : 'secondary') ?>"><?= wmsEsc($record['status']) ?></span>
+                        </td>
+                        <td class="text-nowrap">
+                            <?php if ($record['status'] === 'OPEN' && hasRole(ROLE_QC)): ?>
+                                <details>
+                                    <summary class="btn btn-sm btn-outline-primary">Kiểm định</summary>
+                                    <form method="post" class="border rounded p-2 mt-1 bg-white">
+                                        <?= csrfField() ?><input type="hidden" name="action" value="qc"><input type="hidden"
+                                            name="record_id" value="<?= (int) $record['id'] ?>">
+                                        <label class="form-label small">Số lượng đạt</label><input
+                                            class="form-control form-control-sm mb-1" type="number" min="0"
+                                            max="<?= (int) $record['quantity'] ?>" name="passed_quantity" value="0" required>
+                                        <label class="form-label small">Số lượng không đạt</label><input
+                                            class="form-control form-control-sm mb-1" type="number" min="0"
+                                            max="<?= (int) $record['quantity'] ?>" name="rejected_quantity"
+                                            value="<?= (int) $record['quantity'] ?>" required>
+                                        <label class="form-label small">Phương án QC đề xuất</label><select
+                                            class="form-select form-select-sm mb-1" name="disposition" required><?php foreach ($dispositions as $value => $label):
+                                                if ($value === 'MULTIPLE')
+                                                    continue; ?>
+                                                <option value="<?= wmsEsc($value) ?>"><?= wmsEsc($label) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <label class="form-label small">Lý do / ghi nhận QC</label><textarea
+                                            class="form-control form-control-sm mb-2" name="defect_reason" rows="2"
+                                            maxlength="2000"></textarea>
+                                        <button class="btn btn-sm btn-primary">Lưu kiểm định</button>
+                                    </form>
+                                </details>
+                            <?php endif; ?>
+                            <?php if ($record['status'] === 'QC_DONE' && (hasRole(ROLE_MANAGER, ROLE_STAFF) || $canManage)): ?>
+                                <?php $allocated = (float) $record['allocated_quantity']; ?>
+                                <span class="small d-block mb-1">Phân bổ: <?= wmsEsc(number_format($allocated, 3)) ?> /
+                                    <?= (int) $record['quantity'] ?></span>
+                                <?php
+                                $passedQuantity = (float) ($record['passed_quantity'] ?? 0);
+                                $restockCreatedQuantity = (float) $record['restock_created_quantity'];
+                                $restockRemaining = max(0, $passedQuantity - $restockCreatedQuantity);
+                                ?>
+                                <?php if (
+                                    $record['source_type'] === 'CUSTOMER_RETURN'
+                                    && $restockRemaining > 0.0005
+                                    && $record['lot_id'] !== null
+                                    && (
+                                        $staffWarehouse === null
+                                        || (currentUser()['warehouse_type'] ?? '') === 'FINISHED_GOODS'
+                                    )
+                                ): ?>
+                                    <details class="mb-1">
+                                        <summary class="btn btn-sm btn-outline-success">Lập phiếu tái nhập</summary>
+                                        <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
+                                            <?= csrfField() ?><input type="hidden" name="action"
+                                                value="create_return_receipt"><input type="hidden" name="record_id"
+                                                value="<?= (int) $record['id'] ?>">
+                                            <label class="form-label small">Kho thành phẩm</label>
+                                            <select class="form-select form-select-sm mb-1" name="warehouse_id" required>
+                                                <option value="">-- Chọn kho --</option>
+                                                <?php foreach ($warehouses as $warehouse):
+                                                    if ($warehouse['type'] !== 'FINISHED_GOODS')
+                                                        continue; ?>
+                                                    <option value="<?= (int) $warehouse['id'] ?>">
+                                                        <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Vị trí nhập (chọn vị trí thuộc kho đã chọn)</label>
+                                            <select class="form-select form-select-sm mb-1" name="location_id" required>
+                                                <option value="">-- Chọn vị trí --</option>
+                                                <?php foreach ($locations as $location): ?>
+                                                    <option value="<?= (int) $location['id'] ?>">
+                                                        <?= wmsEsc($location['location_code'] . ' · kho #' . $location['warehouse_id']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Số lượng (QC đạt còn tái nhập được:
+                                                <?= wmsEsc(number_format($restockRemaining, 3)) ?>)</label>
+                                            <input class="form-control form-control-sm mb-2" type="number" name="quantity"
+                                                min="0.001" max="<?= wmsEsc(number_format($restockRemaining, 3, '.', '')) ?>"
+                                                step="0.001" required>
+                                            <button class="btn btn-sm btn-success">Tạo phiếu chờ duyệt</button>
+                                        </form>
+                                    </details>
+                                <?php endif; ?>
+                                <?php
+                                $matchingInventory = array_values(array_filter($inventoryPositions, static function (array $position) use ($record): bool {
+                                    return (int) $position['product_id'] === (int) $record['product_id']
+                                        && (int) $position['lot_id'] === (int) $record['lot_id'];
+                                }));
+                                ?>
+                                <?php if ($record['lot_id'] !== null && $matchingInventory !== []): ?>
+                                    <details class="mb-1">
+                                        <summary class="btn btn-sm btn-outline-warning">Lập phiếu xuất xử lý</summary>
+                                        <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
+                                            <?= csrfField() ?><input type="hidden" name="action"
+                                                value="create_defective_issue"><input type="hidden" name="record_id"
+                                                value="<?= (int) $record['id'] ?>">
+                                            <label class="form-label small">Phương án xử lý</label>
+                                            <select class="form-select form-select-sm mb-1" name="disposition" required>
+                                                <?php foreach (['RETURN_TO_SUPPLIER' => $dispositions['RETURN_TO_SUPPLIER'], 'REWORK_WORKSHOP' => $dispositions['REWORK_WORKSHOP'], 'DISPOSED' => $dispositions['DISPOSED']] as $value => $label): ?>
+                                                    <?php if ($value === 'RETURN_TO_SUPPLIER' && $record['source_type'] !== 'SUPPLIER_RETURN')
+                                                        continue; ?>
+                                                    <option value="<?= wmsEsc($value) ?>"><?= wmsEsc($label) ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Tồn nguồn · lô · vị trí</label>
+                                            <select class="form-select form-select-sm mb-1" name="inventory_id" required>
+                                                <option value="">-- Chọn tồn nguồn --</option>
+                                                <?php foreach ($matchingInventory as $position): ?>
+                                                    <option value="<?= (int) $position['id'] ?>">
+                                                        <?= wmsEsc($position['warehouse_code'] . ' / ' . $position['location_code'] . ' · ' . $position['lot_number'] . ' · còn ' . $position['available'] . ' ' . $position['unit']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Số lượng</label>
+                                            <input class="form-control form-control-sm mb-2" type="number" name="quantity"
+                                                min="0.001" max="<?= (int) $record['quantity'] ?>" step="0.001" required>
+                                            <button class="btn btn-sm btn-warning">Tạo phiếu chờ duyệt</button>
+                                        </form>
+                                    </details>
+                                <?php endif; ?>
+                                <?php if ($allocated + 0.0005 < (float) $record['quantity'] && $record['lot_id'] !== null): ?>
+                                    <details class="mb-1">
+                                        <summary class="btn btn-sm btn-outline-primary">Liên kết chứng từ</summary>
+                                        <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
+                                            <?= csrfField() ?><input type="hidden" name="action" value="allocate"><input
+                                                type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
+                                            <label class="form-label small">Phương án xử lý</label>
+                                            <select class="form-select form-select-sm mb-1" name="disposition" required>
+                                                <?php foreach ($dispositions as $value => $label):
+                                                    if (in_array($value, ['PENDING_QC', 'MULTIPLE'], true))
+                                                        continue; ?>
+                                                    <option value="<?= wmsEsc($value) ?>"><?= wmsEsc($label) ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Loại chứng từ đã hoàn tất</label>
+                                            <select class="form-select form-select-sm mb-1" name="document_type" required>
+                                                <option value="RECEIPT">Phiếu nhập hàng trả lại</option>
+                                                <option value="ISSUE">Phiếu xuất trả NCC / bàn giao xưởng / hủy</option>
+                                                <option value="TRANSFER">Điều chuyển đến kho cách ly</option>
+                                            </select>
+                                            <label class="form-label small">Mã chứng từ</label>
+                                            <input class="form-control form-control-sm mb-1" name="document_code" maxlength="50"
+                                                required>
+                                            <label class="form-label small">Số lượng trên hồ sơ này</label>
+                                            <input class="form-control form-control-sm mb-2" type="number" name="quantity"
+                                                min="0.001" max="<?= max(0.001, (float) $record['quantity'] - $allocated) ?>"
+                                                step="0.001" required>
+                                            <button class="btn btn-sm btn-primary">Liên kết</button>
+                                        </form>
+                                    </details>
+                                <?php elseif ($allocated + 0.0005 < (float) $record['quantity']): ?>
+                                    <span class="small text-danger d-block">Chưa thể liên kết chứng từ tồn kho khi chưa xác định
+                                        lô.</span>
+                                <?php endif; ?>
+                                <?php if ($allocated + 0.0005 >= (float) $record['quantity']): ?>
+                                    <form method="post"
+                                        onsubmit="return confirm('Đóng hồ sơ sau khi đối chiếu đủ số lượng chứng từ?');">
+                                        <?= csrfField() ?><input type="hidden" name="action" value="complete"><input type="hidden"
+                                            name="record_id" value="<?= (int) $record['id'] ?>">
+                                        <button class="btn btn-sm btn-success">Đóng hồ sơ</button>
+                                    </form>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                            <?php if (in_array($record['status'], ['OPEN', 'QC_DONE'], true) && ($canManage || hasRole(ROLE_QC))): ?>
+                                <form method="post" class="d-inline"
+                                    onsubmit="const r=prompt('Lý do hủy:'); if(!r)return false; this.cancel_reason.value=r; return true;">
+                                    <?= csrfField() ?><input type="hidden" name="action" value="reject"><input type="hidden"
+                                        name="record_id" value="<?= (int) $record['id'] ?>"><input type="hidden"
+                                        name="cancel_reason">
+                                    <button class="btn btn-sm btn-outline-danger">Hủy</button>
+                                </form>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <?php if (!empty($allocationsByRecord[(int) $record['id']])): ?>
+                        <tr class="table-light">
+                            <td colspan="9" class="small">
+                                <strong>Chứng từ liên kết:</strong>
+                                <?php foreach ($allocationsByRecord[(int) $record['id']] as $allocation): ?>
+                                    <span
+                                        class="badge text-bg-secondary me-1"><?= wmsEsc($dispositions[$allocation['disposition']] ?? $allocation['disposition']) ?>
+                                        · <?= wmsEsc($allocation['document_code']) ?> ·
+                                        <?= wmsEsc(number_format((float) $allocation['quantity'], 3)) ?></span>
+                                <?php endforeach; ?>
+                            </td>
+                        </tr>
+                    <?php endif; ?>
+                    <?php if ($record['reason'] !== '' || $record['notes'] !== ''): ?>
+                        <tr class="table-light">
+                            <td colspan="9" class="small"><strong>Lý do:</strong> <?= wmsEsc($record['reason']) ?>
+                                <?= $record['notes'] ? ' · ' . wmsEsc($record['notes']) : '' ?>
+                            </td>
+                        </tr><?php endif; ?>
+                <?php endforeach; ?>
+                <?php if ($records === []): ?>
+                    <tr>
+                        <td colspan="9" class="text-center text-muted py-4">Chưa có hồ sơ hàng lỗi/trả về.</td>
+                    </tr><?php endif; ?>
             </tbody>
         </table>
     </div>
     <?php if ($canCreate): ?>
-        <div class="card border-0 shadow-sm mb-4" id="create-defect"><div class="card-header bg-white fw-bold">Ghi nhận hàng lỗi / hàng trả về</div><div class="card-body">
-            <form method="post"><input type="hidden" name="action" value="create"><?= csrfField() ?>
-                <div class="row g-3">
-                    <div class="col-md-4"><label class="form-label">Nguồn phát sinh</label><select class="form-select" name="source_type" required><option value="WAREHOUSE_DEFECTIVE">Hàng lỗi tại kho</option><option value="SUPPLIER_RETURN">Trả nhà cung cấp</option><option value="CUSTOMER_RETURN">Khách hàng trả</option></select></div>
-                    <div class="col-md-4"><label class="form-label">Mã hàng</label><select class="form-select" name="product_id" required><option value="">Chọn sản phẩm</option><?php foreach ($products as $product): ?><option value="<?= (int) $product['id'] ?>"><?= wmsEsc($product['sku'] . ' · ' . $product['name']) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-md-4"><label class="form-label">Lô hàng (nếu có)</label><select class="form-select" name="lot_id"><option value="">Chưa xác định</option><?php foreach ($lots as $lot): ?><option value="<?= (int) $lot['id'] ?>"><?= wmsEsc($lot['lot_number'] . ' · SP #' . $lot['product_id']) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-md-4"><label class="form-label">Số lượng</label><input class="form-control" type="number" name="quantity" min="1" step="1" required></div>
-                    <div class="col-md-4"><label class="form-label">Kho nguồn (nếu có)</label><select class="form-select" name="warehouse_id"><option value="">Không xác định</option><?php foreach ($warehouses as $warehouse): ?><option value="<?= (int) $warehouse['id'] ?>"><?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-md-4"><label class="form-label">Vị trí nguồn (nếu có)</label><select class="form-select" name="location_id"><option value="">Không xác định</option><?php foreach ($locations as $location): ?><option value="<?= (int) $location['id'] ?>"><?= wmsEsc($location['location_code'] . ' · kho #' . $location['warehouse_id']) ?></option><?php endforeach; ?></select></div>
-                    <div class="col-md-6"><label class="form-label">Chứng từ tham chiếu</label><input class="form-control" name="reference_doc" maxlength="50"></div>
-                    <div class="col-12"><label class="form-label">Lý do ghi nhận</label><textarea class="form-control" name="reason" rows="2" maxlength="2000" required></textarea></div>
-                    <div class="col-12"><label class="form-label">Ghi chú</label><textarea class="form-control" name="notes" rows="2" maxlength="2000"></textarea></div>
-                    <div class="col-12"><button class="btn btn-primary">Lưu hồ sơ</button></div>
-                </div>
-            </form>
-        </div></div>
+        <div class="card border-0 shadow-sm mb-4" id="create-defect">
+            <div class="card-header bg-white fw-bold">Ghi nhận hàng lỗi / hàng trả về</div>
+            <div class="card-body">
+                <form method="post"><input type="hidden" name="action" value="create"><?= csrfField() ?>
+                    <div class="row g-3">
+                        <div class="col-md-4"><label class="form-label">Nguồn phát sinh</label><select class="form-select"
+                                name="source_type" required>
+                                <option value="WAREHOUSE_DEFECTIVE">Hàng lỗi tại kho</option>
+                                <option value="SUPPLIER_RETURN">Trả nhà cung cấp</option>
+                                <option value="CUSTOMER_RETURN">Khách hàng trả</option>
+                            </select></div>
+                        <div class="col-md-4"><label class="form-label">Mã hàng</label><select class="form-select"
+                                name="product_id" required>
+                                <option value="">Chọn sản phẩm</option><?php foreach ($products as $product): ?>
+                                    <option value="<?= (int) $product['id'] ?>">
+                                        <?= wmsEsc($product['sku'] . ' · ' . $product['name']) ?>
+                                    </option><?php endforeach; ?>
+                            </select></div>
+                        <div class="col-md-4"><label class="form-label">Lô hàng (nếu có)</label><select class="form-select"
+                                name="lot_id">
+                                <option value="">Chưa xác định</option><?php foreach ($lots as $lot): ?>
+                                    <option value="<?= (int) $lot['id'] ?>">
+                                        <?= wmsEsc($lot['lot_number'] . ' · SP #' . $lot['product_id']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select></div>
+                        <div class="col-md-4"><label class="form-label">Số lượng</label><input class="form-control"
+                                type="number" name="quantity" min="1" step="1" required></div>
+                        <div class="col-md-4"><label class="form-label">Kho nguồn (nếu có)</label><select
+                                class="form-select" name="warehouse_id">
+                                <option value="">Không xác định</option><?php foreach ($warehouses as $warehouse): ?>
+                                    <option value="<?= (int) $warehouse['id'] ?>">
+                                        <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select></div>
+                        <div class="col-md-4"><label class="form-label">Vị trí nguồn (nếu có)</label><select
+                                class="form-select" name="location_id">
+                                <option value="">Không xác định</option><?php foreach ($locations as $location): ?>
+                                    <option value="<?= (int) $location['id'] ?>">
+                                        <?= wmsEsc($location['location_code'] . ' · kho #' . $location['warehouse_id']) ?>
+                                    </option><?php endforeach; ?>
+                            </select></div>
+                        <div class="col-md-6"><label class="form-label">Chứng từ tham chiếu</label><input
+                                class="form-control" name="reference_doc" maxlength="50"></div>
+                        <div class="col-12"><label class="form-label">Lý do ghi nhận</label><textarea class="form-control"
+                                name="reason" rows="2" maxlength="2000" required></textarea></div>
+                        <div class="col-12"><label class="form-label">Ghi chú</label><textarea class="form-control"
+                                name="notes" rows="2" maxlength="2000"></textarea></div>
+                        <div class="col-12"><button class="btn btn-primary">Lưu hồ sơ</button></div>
+                    </div>
+                </form>
+            </div>
+        </div>
     <?php endif; ?>
 </div>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

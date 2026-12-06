@@ -19,6 +19,28 @@ if (!$pdo instanceof PDO) {
 }
 
 try {
+    $staffWarehouse = staffWarehouseId();
+
+    if ($staffWarehouse !== null) {
+        $scopeSql = $type === 'receipt'
+            ? 'SELECT id FROM stock_receipts
+               WHERE id = :id AND warehouse_id = :warehouse_id'
+            : 'SELECT id FROM stock_issues
+               WHERE id = :id AND warehouse_id = :warehouse_id';
+
+        $scopeQuery = $pdo->prepare($scopeSql);
+
+        $scopeQuery->execute([
+            'id' => $id,
+            'warehouse_id' => $staffWarehouse,
+        ]);
+
+        if (!$scopeQuery->fetchColumn()) {
+            http_response_code(403);
+            exit('Bạn không có quyền xem chứng từ của kho này.');
+        }
+    }
+
     if ($type === 'receipt') {
         $headerQuery = $pdo->prepare(
             'SELECT r.receipt_code AS code, r.receipt_type AS document_type,

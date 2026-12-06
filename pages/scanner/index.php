@@ -7,6 +7,7 @@ $pageTitle = 'Quét Mã Barcode / QR Code (NFR-10)';
 require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 requirePageAccess('scanner');
+$staffWarehouse = staffWarehouseId();
 
 include __DIR__ . '/../../includes/header.php';
 include __DIR__ . '/../../includes/sidebar.php';
@@ -20,7 +21,8 @@ include __DIR__ . '/../../includes/navbar.php';
                 <i class="fa-solid fa-qrcode text-info me-2"></i>Trình Quét Mã Barcode / QR Code (NFR-10)
             </h4>
             <div class="text-muted small">
-                Hỗ trợ súng bắn mã vạch công nghiệp (USB HID) và Camera điện thoại/máy tính bảng để kiểm tra nhanh vị trí, số lô, hạn dùng.
+                Hỗ trợ súng bắn mã vạch công nghiệp (USB HID) và Camera điện thoại/máy tính bảng để kiểm tra nhanh vị
+                trí, số lô, hạn dùng.
             </div>
         </div>
     </div>
@@ -42,26 +44,33 @@ include __DIR__ . '/../../includes/navbar.php';
                         <label class="form-label small fw-bold">Dữ liệu mã vạch nhận được:</label>
                         <div class="input-group">
                             <span class="input-group-text bg-light"><i class="fa-solid fa-barcode"></i></span>
-                            <input type="text" id="scannerInput" class="form-control barcode-input form-control-lg" placeholder="Chờ tín hiệu từ máy quét..." autofocus>
-                            <button class="btn btn-primary" type="button" onclick="processScannedCode()">Tra Cứu</button>
+                            <input type="text" id="scannerInput" class="form-control barcode-input form-control-lg"
+                                placeholder="Chờ tín hiệu từ máy quét..." autofocus>
+                            <button class="btn btn-primary" type="button" onclick="processScannedCode()">Tra
+                                Cứu</button>
                         </div>
                     </div>
 
-                    <!-- Nút test nhanh cho thành viên nhóm -->
-                    <div class="mt-4 pt-3 border-top">
-                        <span class="small fw-bold text-muted text-uppercase d-block mb-2">Thử nghiệm nhanh mẫu mã (Click để test):</span>
-                        <div class="d-flex flex-wrap gap-2">
-                            <button class="btn btn-outline-secondary btn-sm" onclick="simulateScan('893600001101')">
-                                <i class="fa-solid fa-barcode me-1"></i> Đường tinh luyện (893600001101)
-                            </button>
-                            <button class="btn btn-outline-secondary btn-sm" onclick="simulateScan('LOT-CONC-2026-044')">
-                                <i class="fa-solid fa-qrcode me-1"></i> Lô Nước cốt (LOT-CONC-2026-044)
-                            </button>
-                            <button class="btn btn-outline-secondary btn-sm" onclick="simulateScan('KNL01-A-R01-S01-B01')">
-                                <i class="fa-solid fa-location-dot me-1"></i> Kệ nguyên liệu KNL-01
-                            </button>
+                    <?php if ($staffWarehouse === null): ?>
+                        <!-- Nút test nhanh cho thành viên nhóm -->
+                        <div class="mt-4 pt-3 border-top">
+                            <span class="small fw-bold text-muted text-uppercase d-block mb-2">Thử nghiệm nhanh mẫu mã
+                                (Click để test):</span>
+                            <div class="d-flex flex-wrap gap-2">
+                                <button class="btn btn-outline-secondary btn-sm" onclick="simulateScan('893600001101')">
+                                    <i class="fa-solid fa-barcode me-1"></i> Đường tinh luyện (893600001101)
+                                </button>
+                                <button class="btn btn-outline-secondary btn-sm"
+                                    onclick="simulateScan('LOT-CONC-2026-044')">
+                                    <i class="fa-solid fa-qrcode me-1"></i> Lô Nước cốt (LOT-CONC-2026-044)
+                                </button>
+                                <button class="btn btn-outline-secondary btn-sm"
+                                    onclick="simulateScan('KNL01-A-R01-S01-B01')">
+                                    <i class="fa-solid fa-location-dot me-1"></i> Kệ nguyên liệu KNL-01
+                                </button>
+                            </div>
                         </div>
-                    </div>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -87,52 +96,80 @@ include __DIR__ . '/../../includes/navbar.php';
 </div>
 
 <script>
-function simulateScan(code) {
-    document.getElementById('scannerInput').value = code;
-    processScannedCode();
-}
-
-function addInventorySearchLink(code) {
-    const inventoryUrl = new URL('<?= BASE_URL ?>/pages/inventory/', window.location.origin);
-    inventoryUrl.searchParams.set('q', code);
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'mt-3';
-    const link = document.createElement('a');
-    link.className = 'btn btn-outline-primary btn-sm';
-    link.href = inventoryUrl.toString();
-    link.textContent = 'Tra cứu mã này trong tồn kho';
-    wrapper.appendChild(link);
-    document.getElementById('scanResultArea').appendChild(wrapper);
-}
-
-function processScannedCode() {
-    const code = document.getElementById('scannerInput').value.trim();
-    if (!code) {
-        showToast("Lỗi", "Vui lòng nhập hoặc quét mã vạch!", "warning");
-        return;
+    function simulateScan(code) {
+        document.getElementById('scannerInput').value = code;
+        processScannedCode();
     }
 
-    const resultArea = document.getElementById('scanResultArea');
-    const statusBadge = document.getElementById('scanStatusBadge');
-    const isSyrup = ['893600001101', 'NVL-SIRO-01', 'LOT-SIRO-2026-110'].includes(code);
-    const isConcentrate = ['893600001102', 'NVL-COCA-01', 'LOT-CONC-2026-044'].includes(code);
-    const isKnownLocation = code === 'KNL01-A-R01-S01-B01';
+    function addInventorySearchLink(code) {
+        const inventoryUrl = new URL('<?= BASE_URL ?>/pages/inventory/', window.location.origin);
+        inventoryUrl.searchParams.set('q', code);
 
-    if (!isSyrup && !isConcentrate && !isKnownLocation) {
-        statusBadge.className = 'badge bg-warning text-dark';
-        statusBadge.innerText = 'Tra cứu dữ liệu tồn kho';
-        resultArea.innerHTML = '<div class="alert alert-warning mb-0"><i class="fa-solid fa-circle-exclamation me-2"></i>Mã không có trong phần minh họa nhanh. Bạn vẫn có thể tra cứu trong dữ liệu tồn kho.</div>';
-        addInventorySearchLink(code);
-        showToast('Tra cứu mã', 'Có thể mở kết quả trong Tra cứu tồn kho.', 'info');
-        return;
+        const wrapper = document.createElement('div');
+        wrapper.className = 'mt-3';
+        const link = document.createElement('a');
+        link.className = 'btn btn-outline-primary btn-sm';
+        link.href = inventoryUrl.toString();
+        link.textContent = 'Tra cứu mã này trong tồn kho';
+        wrapper.appendChild(link);
+        document.getElementById('scanResultArea').appendChild(wrapper);
     }
 
-    statusBadge.className = 'badge bg-success';
-    statusBadge.innerText = 'Đã nhận diện: ' + code;
+    <?php if ($staffWarehouse !== null): ?>
 
-    if (isKnownLocation) {
-        resultArea.innerHTML = `
+        function processScannedCode() {
+            const code = document
+                .getElementById('scannerInput')
+                .value.trim();
+
+            if (!code) {
+                showToast(
+                    'Lỗi',
+                    'Vui lòng nhập hoặc quét mã vạch!',
+                    'warning'
+                );
+                return;
+            }
+
+            const inventoryUrl = new URL(
+                '<?= BASE_URL ?>/pages/inventory/',
+                window.location.origin
+            );
+
+            inventoryUrl.searchParams.set('q', code);
+
+            window.location.href = inventoryUrl.toString();
+        }
+
+            <?php else: ?>
+
+        function processScannedCode() {
+            const code = document.getElementById('scannerInput').value.trim();
+            if (!code) {
+                showToast("Lỗi", "Vui lòng nhập hoặc quét mã vạch!", "warning");
+                return;
+            }
+
+            const resultArea = document.getElementById('scanResultArea');
+            const statusBadge = document.getElementById('scanStatusBadge');
+            const isSyrup = ['893600001101', 'NVL-SIRO-01', 'LOT-SIRO-2026-110'].includes(code);
+            const isConcentrate = ['893600001102', 'NVL-COCA-01', 'LOT-CONC-2026-044'].includes(code);
+            const isKnownLocation = code === 'KNL01-A-R01-S01-B01';
+
+            if (!isSyrup && !isConcentrate && !isKnownLocation) {
+                statusBadge.className = 'badge bg-warning text-dark';
+                statusBadge.innerText = 'Tra cứu dữ liệu tồn kho';
+                resultArea.innerHTML = '<div class="alert alert-warning mb-0"><i class="fa-solid fa-circle-exclamation me-2"></i>Mã không có trong phần minh họa nhanh. Bạn vẫn có thể tra cứu trong dữ liệu tồn kho.</div>';
+                addInventorySearchLink(code);
+                showToast('Tra cứu mã', 'Có thể mở kết quả trong Tra cứu tồn kho.', 'info');
+                return;
+            }
+
+            statusBadge.className = 'badge bg-success';
+            statusBadge.innerText = 'Đã nhận diện: ' + code;
+
+            if (isKnownLocation) {
+                resultArea.innerHTML = `
             <div class="border rounded-3 p-3 bg-light mb-3">
                 <span class="badge bg-info text-dark mb-1">VỊ TRÍ LƯU TRỮ</span>
                 <h5 class="fw-bold text-dark mb-0">KNL-01 - Kho Đường tinh luyện & siro nền</h5>
@@ -140,12 +177,12 @@ function processScannedCode() {
             </div>
             <div class="alert alert-info mb-0">Vị trí mẫu đang lưu lô đường tinh luyện <strong>LOT-SIRO-2026-110</strong>.</div>
         `;
-        addInventorySearchLink(code);
-        return;
-    }
+                addInventorySearchLink(code);
+                return;
+            }
 
-    if (isSyrup) {
-        resultArea.innerHTML = `
+            if (isSyrup) {
+                resultArea.innerHTML = `
             <div class="border rounded-3 p-3 bg-light mb-3">
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
@@ -186,8 +223,8 @@ function processScannedCode() {
                 </div>
             <?php endif; ?>
         `;
-    } else {
-        resultArea.innerHTML = `
+            } else {
+                resultArea.innerHTML = `
             <div class="border rounded-3 p-3 bg-light mb-3">
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
@@ -220,17 +257,19 @@ function processScannedCode() {
                 </div>
             <?php endif; ?>
         `;
-    }
-    addInventorySearchLink(code);
-}
+            }
+            addInventorySearchLink(code);
+        }
 
-document.getElementById('scannerInput').addEventListener('keydown', function (event) {
-    if (event.key === 'Enter') {
-        event.preventDefault();
-        event.stopPropagation();
-        processScannedCode();
-    }
-});
+            <?php endif; ?>
+
+    document.getElementById('scannerInput').addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            event.stopPropagation();
+            processScannedCode();
+        }
+    });
 </script>
 
 <?php

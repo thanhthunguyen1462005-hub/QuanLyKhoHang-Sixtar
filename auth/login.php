@@ -13,10 +13,35 @@ $demoAccounts = [
     ['username' => 'admin', 'role' => 'Quản trị hệ thống'],
     ['username' => 'giamdoc', 'role' => 'Ban Giám đốc'],
     ['username' => 'quanlykho', 'role' => 'Quản lý kho'],
-    ['username' => 'thukho', 'role' => 'Nhân viên kho'],
+
+    // 5 kho nguyên liệu
+    ['username' => 'knl01', 'role' => 'Nhân viên kho nguyên liệu 01'],
+    ['username' => 'knl02', 'role' => 'Nhân viên kho nguyên liệu 02'],
+    ['username' => 'knl03', 'role' => 'Nhân viên kho nguyên liệu 03'],
+    ['username' => 'knl04', 'role' => 'Nhân viên kho nguyên liệu 04'],
+    ['username' => 'knl05', 'role' => 'Nhân viên kho nguyên liệu 05'],
+
+    // 5 kho thành phẩm
+    ['username' => 'ktp01', 'role' => 'Nhân viên kho thành phẩm 01'],
+    ['username' => 'ktp02', 'role' => 'Nhân viên kho thành phẩm 02'],
+    ['username' => 'ktp03', 'role' => 'Nhân viên kho thành phẩm 03'],
+    ['username' => 'ktp04', 'role' => 'Nhân viên kho thành phẩm 04'],
+    ['username' => 'ktp05', 'role' => 'Nhân viên kho thành phẩm 05'],
+
+    // Kho hàng lỗi
+    ['username' => 'khl01', 'role' => 'Nhân viên kho hàng lỗi'],
+
+    // Các bộ phận khác
     ['username' => 'qaqc', 'role' => 'QA/QC Chất lượng'],
     ['username' => 'muahang', 'role' => 'Bộ phận Mua hàng'],
-    ['username' => 'xuong1', 'role' => 'Xưởng sản xuất'],
+
+    // 5 phân xưởng sản xuất
+    ['username' => 'xuong1', 'role' => 'Phân xưởng 1'],
+    ['username' => 'xuong2', 'role' => 'Phân xưởng 2'],
+    ['username' => 'xuong3', 'role' => 'Phân xưởng 3'],
+    ['username' => 'xuong4', 'role' => 'Phân xưởng 4'],
+    ['username' => 'xuong5', 'role' => 'Phân xưởng 5'],
+
     ['username' => 'kehoach', 'role' => 'Lập kế hoạch'],
     ['username' => 'banhang', 'role' => 'Bộ phận Bán hàng'],
 ];
@@ -112,17 +137,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 ?>
 <!DOCTYPE html>
 <html lang="vi">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Đăng nhập | <?= APP_NAME ?></title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
+        rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/style.css">
 </head>
+
 <body class="auth-page">
     <main class="auth-layout">
         <section class="auth-panel">
@@ -138,7 +166,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             <?php if ($errorMessage !== ''): ?>
                 <div class="alert alert-danger" role="alert">
-                    <i class="fa-solid fa-circle-exclamation me-2"></i><?= htmlspecialchars($errorMessage, ENT_QUOTES, 'UTF-8') ?>
+                    <i
+                        class="fa-solid fa-circle-exclamation me-2"></i><?= htmlspecialchars($errorMessage, ENT_QUOTES, 'UTF-8') ?>
                 </div>
             <?php endif; ?>
 
@@ -147,13 +176,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <label for="username" class="form-label fw-semibold">Tên đăng nhập</label>
                 <div class="input-group mb-3">
                     <span class="input-group-text"><i class="fa-regular fa-user"></i></span>
-                    <input type="text" class="form-control" id="username" name="username" value="<?= htmlspecialchars($username, ENT_QUOTES, 'UTF-8') ?>" autocomplete="username" required autofocus>
+                    <input type="text" class="form-control" id="username" name="username"
+                        value="<?= htmlspecialchars($username, ENT_QUOTES, 'UTF-8') ?>" autocomplete="username" required
+                        autofocus>
                 </div>
                 <label for="password" class="form-label fw-semibold">Mật khẩu</label>
                 <div class="input-group mb-3">
                     <span class="input-group-text"><i class="fa-solid fa-lock"></i></span>
-                    <input type="password" class="form-control" id="password" name="password" autocomplete="current-password" required>
-                    <button class="btn btn-outline-secondary" type="button" id="togglePassword" aria-label="Hiện hoặc ẩn mật khẩu"><i class="fa-regular fa-eye"></i></button>
+                    <input type="password" class="form-control" id="password" name="password"
+                        autocomplete="current-password" required>
+                    <button class="btn btn-outline-secondary" type="button" id="togglePassword"
+                        aria-label="Hiện hoặc ẩn mật khẩu"><i class="fa-regular fa-eye"></i></button>
                 </div>
                 <button type="submit" class="btn btn-primary btn-lg w-100 mt-2">
                     Đăng nhập <i class="fa-solid fa-arrow-right-to-bracket ms-2"></i>
@@ -162,20 +195,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             <div class="auth-demo-box">
                 <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-                    <div><strong><i class="fa-solid fa-flask me-2 text-primary"></i>Tài khoản dùng thử</strong><div class="small text-muted mt-1">Chọn vai trò để điền nhanh thông tin.</div></div>
+                    <div><strong><i class="fa-solid fa-flask me-2 text-primary"></i>Tài khoản dùng thử</strong>
+                        <div class="small text-muted mt-1">Chọn vai trò để điền nhanh thông tin.</div>
+                    </div>
                     <span class="badge text-bg-warning">Demo</span>
                 </div>
                 <div class="demo-account-list">
                     <?php foreach ($demoAccounts as $account): ?>
-                        <button type="button" class="demo-account" data-username="<?= htmlspecialchars($account['username'], ENT_QUOTES, 'UTF-8') ?>">
+                        <button type="button" class="demo-account"
+                            data-username="<?= htmlspecialchars($account['username'], ENT_QUOTES, 'UTF-8') ?>">
                             <span><?= htmlspecialchars($account['role'], ENT_QUOTES, 'UTF-8') ?></span>
                             <i class="fa-solid fa-arrow-up-right-from-square"></i>
                         </button>
                     <?php endforeach; ?>
                 </div>
-                <p class="small text-muted mb-0 mt-2">Mật khẩu mẫu: <code>123456</code>. Chỉ dùng cho bản demo; hãy đổi mật khẩu trước khi triển khai thật.</p>
+
             </div>
-            <a href="<?= BASE_URL ?>/" class="auth-back-link"><i class="fa-solid fa-arrow-left me-2"></i>Về trang chủ</a>
+            <a href="<?= BASE_URL ?>/" class="auth-back-link"><i class="fa-solid fa-arrow-left me-2"></i>Về trang
+                chủ</a>
         </section>
         <aside class="auth-side">
             <div class="auth-side-content">
@@ -211,4 +248,5 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         });
     </script>
 </body>
+
 </html>
