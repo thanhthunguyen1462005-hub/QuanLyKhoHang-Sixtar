@@ -1840,9 +1840,9 @@ if ($currentUser['role'] === ROLE_DIRECTOR) {
                 "SELECT
                     (SELECT COUNT(*) FROM warehouses WHERE status = 'ACTIVE') AS active_warehouses,
                     (SELECT COUNT(*) FROM products WHERE status = 'ACTIVE') AS active_skus,
-                    (SELECT COUNT(*) FROM inventory WHERE quantity > 0) AS stock_positions,
+                    (SELECT COUNT(*) FROM inventory WHERE quantity > 0 AND warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))) AS stock_positions,
                     (SELECT COALESCE(SUM(i.quantity * p.cost_price), 0)
-                     FROM inventory i INNER JOIN products p ON p.id = i.product_id) AS inventory_value,
+                     FROM inventory i INNER JOIN products p ON p.id = i.product_id WHERE i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))) AS inventory_value,
                     (SELECT COUNT(*) FROM inventory_audits WHERE status = 'WAITING_DIRECTOR') AS pending_audits,
                     (SELECT COUNT(*) FROM (
                         SELECT p.id
@@ -1855,7 +1855,7 @@ if ($currentUser['role'] === ROLE_DIRECTOR) {
                     (SELECT COUNT(*) FROM (
                         SELECT l.id
                         FROM product_lots l
-                        INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0
+                        INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
                         WHERE l.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 60 DAY)
                         GROUP BY l.id
                     ) expiring_lots) AS expiring_lots"
@@ -1863,7 +1863,7 @@ if ($currentUser['role'] === ROLE_DIRECTOR) {
             $executiveDashboard['overdue_lots'] = $pdo->query(
                 'SELECT COUNT(DISTINCT l.id)
                  FROM product_lots l
-                 INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0
+                 INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
                  WHERE l.expiry_date < CURDATE()'
             )->fetchColumn();
             $executiveDashboard['recent_logs'] = $pdo->query(

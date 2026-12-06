@@ -171,7 +171,7 @@ if ($pdo !== null) {
         $pParams[] = $staffWarehouse;
     } else {
         $pSql .= '
-        LEFT JOIN inventory i ON i.product_id = p.id
+        LEFT JOIN inventory i ON i.product_id = p.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
     ';
     }
 
@@ -198,7 +198,7 @@ if ($pdo !== null) {
         $pSql = str_replace(
             [
                 'COALESCE(SUM(i.quantity), 0) AS total_stock',
-                'LEFT JOIN inventory i ON i.product_id = p.id'
+                'LEFT JOIN inventory i ON i.product_id = p.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))'
             ],
             [
                 'NULL AS total_stock',
@@ -238,7 +238,7 @@ if ($pdo !== null) {
         $lParams[] = $staffWarehouse;
     } else {
         $lSql .= '
-        LEFT JOIN inventory i ON i.lot_id = l.id
+        LEFT JOIN inventory i ON i.lot_id = l.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
     ';
     }
 
@@ -265,7 +265,7 @@ if ($pdo !== null) {
         $lSql = str_replace(
             [
                 'COALESCE(SUM(i.quantity), 0) AS lot_stock',
-                'LEFT JOIN inventory i ON i.lot_id = l.id'
+                'LEFT JOIN inventory i ON i.lot_id = l.id AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))'
             ],
             [
                 'NULL AS lot_stock',

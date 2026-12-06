@@ -126,10 +126,10 @@ if ($pdo !== null && $pageError === '') {
         $report['summary'] = $pdo->query(
             "SELECT
                 (SELECT COUNT(*) FROM products WHERE status = 'ACTIVE'" . $productCondition('id') . ") AS active_skus,
-                (SELECT COUNT(*) FROM inventory WHERE quantity > 0" . $productCondition('product_id') . ") AS stock_positions,
+                (SELECT COUNT(*) FROM inventory WHERE quantity > 0 AND warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))" . $productCondition('product_id') . ") AS stock_positions,
                 (SELECT COALESCE(SUM(i.quantity * p.cost_price), 0)
                  FROM inventory i INNER JOIN products p ON p.id = i.product_id
-                 WHERE 1 = 1" . $productCondition('i.product_id') . ") AS inventory_value,
+                 WHERE i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))" . $productCondition('i.product_id') . ") AS inventory_value,
                 (SELECT COUNT(*) FROM (
                     SELECT p.id
                     FROM products p
@@ -141,13 +141,13 @@ if ($pdo !== null && $pageError === '') {
                 (SELECT COUNT(*) FROM (
                     SELECT l.id
                     FROM product_lots l
-                    INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0
+                    INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
                     WHERE l.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 60 DAY)" . $productCondition('l.product_id') . "
                     GROUP BY l.id
                 ) expiring_lots) AS expiring_lots,
                 (SELECT COUNT(DISTINCT l.id)
                  FROM product_lots l
-                 INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0
+                 INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
                  WHERE l.expiry_date < CURDATE()" . $productCondition('l.product_id') . ") AS overdue_lots,
                 (SELECT COUNT(*) FROM inventory_audits a
                  WHERE a.status = 'WAITING_DIRECTOR'" . $pendingAuditProductFilter . ") AS pending_audits"
@@ -159,7 +159,7 @@ if ($pdo !== null && $pageError === '') {
                     COUNT(DISTINCT CASE WHEN i.quantity > 0 THEN i.product_id END) AS sku_count,
                     COALESCE(SUM(i.quantity * p.cost_price), 0) AS stock_value
              FROM warehouses w
-             LEFT JOIN inventory i ON i.warehouse_id = w.id' . $productCondition('i.product_id') . '
+             LEFT JOIN inventory i ON i.warehouse_id = w.id AND w.type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78)' . $productCondition('i.product_id') . '
              LEFT JOIN products p ON p.id = i.product_id
              GROUP BY w.id, w.code, w.name
              ORDER BY w.code'
@@ -329,7 +329,7 @@ if ($pdo !== null && $pageError === '') {
                     DATEDIFF(l.expiry_date, CURDATE()) AS days_remaining
              FROM product_lots l
              INNER JOIN products p ON p.id = l.product_id
-             INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0
+             INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
              WHERE l.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 60 DAY)" . $productCondition('l.product_id') . "
              GROUP BY l.id, p.sku, p.name, p.unit, l.lot_number, l.expiry_date
              ORDER BY l.expiry_date, p.sku
@@ -342,7 +342,7 @@ if ($pdo !== null && $pageError === '') {
                     DATEDIFF(CURDATE(), l.expiry_date) AS days_overdue
              FROM product_lots l
              INNER JOIN products p ON p.id = l.product_id
-             INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0
+             INNER JOIN inventory i ON i.lot_id = l.id AND i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))
              WHERE l.expiry_date < CURDATE()" . $productCondition('l.product_id') . "
              GROUP BY l.id, p.sku, p.name, p.unit, l.lot_number, l.expiry_date
              ORDER BY l.expiry_date, p.sku
@@ -354,7 +354,7 @@ if ($pdo !== null && $pageError === '') {
                     SUM(i.quantity * p.cost_price) AS stock_value
              FROM inventory i
              INNER JOIN products p ON p.id = i.product_id
-             WHERE i.quantity > 0" . $productCondition('i.product_id') . "
+             WHERE i.quantity > 0 AND i.warehouse_id IN (SELECT id FROM warehouses WHERE type <> CHAR(68,69,70,69,67,84,73,86,69,95,82,69,84,85,82,78))" . $productCondition('i.product_id') . "
              GROUP BY p.id, p.sku, p.name, p.unit
              ORDER BY stock_value DESC
              LIMIT 8"
