@@ -282,7 +282,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <div class="col-md-3"><small class="text-muted">Yêu cầu nhập thành phẩm</small><div class="fw-semibold"><?= $escape($request['request_code']) ?></div></div>
                     <div class="col-md-3"><small class="text-muted">Kế hoạch</small><div class="fw-semibold"><?= $escape($request['plan_code']) ?></div></div>
                     <div class="col-md-3"><small class="text-muted">Thành phẩm</small><div class="fw-semibold"><?= $escape($request['sku'] . ' · ' . $request['product_name']) ?></div></div>
-                    <div class="col-md-3"><small class="text-muted">Lô / số lượng</small><div class="fw-semibold"><?= $escape($request['lot_number']) ?> · <?= number_format((float) $request['expected_quantity'], 0, ',', '.') ?> <?= $escape($request['unit']) ?></div></div>
+                    <div class="col-md-3"><small class="text-muted">Lô / số lượng</small><div class="fw-semibold"><?= $escape($request['lot_number']) ?> · <?= number_format((float) $request['expected_quantity'], 0, '.', '') ?> <?= $escape($request['unit']) ?></div></div>
                 </div>
                 <form method="post">
                     <?= csrfField() ?>
@@ -320,7 +320,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <?php if ($preview && $errors === []): ?>
                         <div class="alert alert-info mt-3">
                             Kết luận dự kiến: <strong><?= $passed <= 0 ? 'REJECTED' : ($passed < $expected ? 'PARTIAL' : 'PASSED') ?></strong>,
-                            đạt <?= number_format($passed, 3, ',', '.') ?> / <?= number_format($expected, 3, ',', '.') ?>.
+                            đạt <?= number_format($passed, 0, '.', '') ?> / <?= number_format($expected, 0, '.', '') ?>.
                             Kiểm tra lại trước khi xác nhận.
                         </div>
                     <?php endif; ?>
@@ -345,7 +345,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <td><?= $escape($row['reference_code']) ?><div class="small text-muted"><?= $escape($row['plan_code']) ?></div></td>
                             <td><?= $escape($row['sku'] . ' · ' . $row['product_name']) ?></td>
                             <td><?= $escape($row['lot_number']) ?></td>
-                            <td><?= number_format((float) $row['expected_quantity'], 0, ',', '.') ?> <?= $escape($row['unit']) ?></td>
+                            <td><?= number_format((float) $row['expected_quantity'], 0, '.', '') ?> <?= $escape($row['unit']) ?></td>
                             <td><a class="btn btn-sm btn-primary" href="?request=<?= (int) $row['id'] ?>">Lập biên bản</a></td>
                         </tr>
                     <?php endforeach; ?>
@@ -367,7 +367,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td><?= $escape($row['qc_code']) ?></td><td><?= $escape($row['reference_code']) ?></td>
                         <td><?= $escape($row['inspection_date']) ?></td><td><?= $escape($row['fullname']) ?></td>
                         <td><?= $escape($row['result']) ?></td>
-                        <td><?= number_format((float) $row['passed_quantity'], 0, ',', '.') ?> / <?= number_format((float) $row['rejected_quantity'], 0, ',', '.') ?></td>
+                        <td><?= number_format((float) $row['passed_quantity'], 0, '.', '') ?> / <?= number_format((float) $row['rejected_quantity'], 0, '.', '') ?></td>
                         <td><?= $escape($row['defect_reason'] ?? '—') ?></td>
                     </tr>
                 <?php endforeach; ?>

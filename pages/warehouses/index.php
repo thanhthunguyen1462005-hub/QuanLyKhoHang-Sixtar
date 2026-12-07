@@ -318,7 +318,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="custom-table shadow-sm">
         <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-white">
             <h6 class="fw-bold mb-0">Danh mục kho</h6>
-            <span class="badge bg-primary"><?= number_format(count($warehouses)) ?> kho</span>
+            <span class="badge bg-primary"><?= number_format(count($warehouses), 0, '.', '') ?> kho</span>
         </div>
         <div class="table-responsive">
             <table class="table table-hover align-middle mb-0">
@@ -339,10 +339,10 @@ include __DIR__ . '/../../includes/navbar.php';
                                 <small class="text-muted"><?= htmlspecialchars($warehouse['location_description'] ?? 'Chưa cập nhật vị trí', ENT_QUOTES, 'UTF-8') ?></small>
                             </td>
                             <td><?= htmlspecialchars($warehouseTypeLabels[$warehouse['type']] ?? $warehouse['type'], ENT_QUOTES, 'UTF-8') ?></td>
-                            <td class="text-end text-nowrap"><?= number_format((float) $warehouse['capacity_m3']) ?> m³</td>
+                            <td class="text-end text-nowrap"><?= number_format((float) $warehouse['capacity_m3'], 0, '.', '') ?> m³</td>
                             <td><?= htmlspecialchars($warehouse['manager_name'] ?? 'Chưa phân công', ENT_QUOTES, 'UTF-8') ?></td>
-                            <td class="text-center"><?= number_format((int) $warehouse['occupied_locations']) ?> / <?= number_format((int) $warehouse['location_count']) ?></td>
-                            <td class="text-center"><?= number_format((int) $warehouse['stock_positions']) ?> / <?= number_format((int) $warehouse['sku_count']) ?></td>
+                            <td class="text-center"><?= number_format((int) $warehouse['occupied_locations'], 0, '.', '') ?> / <?= number_format((int) $warehouse['location_count'], 0, '.', '') ?></td>
+                            <td class="text-center"><?= number_format((int) $warehouse['stock_positions'], 0, '.', '') ?> / <?= number_format((int) $warehouse['sku_count'], 0, '.', '') ?></td>
                             <td class="text-end text-nowrap"><?= formatCurrency((float) $warehouse['stock_value']) ?></td>
                             <td><?= htmlspecialchars($warehouseStatusLabels[$warehouse['status']] ?? $warehouse['status'], ENT_QUOTES, 'UTF-8') ?></td>
                             <td class="text-end text-nowrap">

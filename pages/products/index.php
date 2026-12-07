@@ -390,11 +390,11 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <?php else: ?>
                                         <span
                                             class="fw-bold <?= (int) $p['total_stock'] < (int) $p['min_stock'] ? 'text-danger' : 'text-primary' ?>">
-                                            <?= number_format((int) $p['total_stock']) ?>
+                                            <?= number_format((int) $p['total_stock'], 0, '.', '') ?>
                                         </span>
                                     <?php endif; ?>
-                                    <div class="small text-muted">Min: <?= number_format((int) $p['min_stock']) ?> / Max:
-                                        <?= number_format((int) $p['max_stock']) ?>
+                                    <div class="small text-muted">Min: <?= number_format((int) $p['min_stock'], 0, '.', '') ?> / Max:
+                                        <?= number_format((int) $p['max_stock'], 0, '.', '') ?>
                                     </div>
                                 </td>
 <?php endif; ?>
@@ -480,7 +480,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <?php if ($hideStockForAudit): ?>
                                         <span class="badge bg-warning-subtle text-warning-emphasis">Đang ẩn khi kiểm kê</span>
                                     <?php else: ?>
-                                        <?= number_format((int) $lot['lot_stock']) ?>
+                                        <?= number_format((int) $lot['lot_stock'], 0, '.', '') ?>
                                         <?= wmsEsc($lot['unit']) ?>
                                     <?php endif; ?>
                                 </td>

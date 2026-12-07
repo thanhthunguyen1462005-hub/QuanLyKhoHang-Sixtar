@@ -52,7 +52,7 @@ try {
     exit;
 }
 
-$fmt = static fn($n) => number_format((float) $n, 3, ',', '.');
+$fmt = static fn($n) => number_format((float) $n, 0, '.', '');
 
 $val = static fn($n) => number_format((float) $n, 3, '.', '');
 

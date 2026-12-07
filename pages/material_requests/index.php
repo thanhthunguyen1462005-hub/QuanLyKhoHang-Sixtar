@@ -1052,12 +1052,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                 <small class="d-block text-muted">
 
-                                    <?= number_format(
-                                        (float) $request['planned_quantity'],
-                                        0,
-                                        ',',
-                                        '.'
-                                    ) ?>
+                                    <?= number_format((float) $request['planned_quantity'], 0, '.', '') ?>
 
                                     đơn vị
                                 </small>
@@ -1481,7 +1476,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 <?php foreach ($stock['warehouse_stock'] as $warehouse): ?>
                                                     <div class="<?= $warehouse['eligible'] ? 'text-muted' : 'text-danger' ?>">
                                                         <?= wmsEsc($warehouse['code']) ?>:
-                                                        <?= number_format($warehouse['available'], 3, ',', '.') ?>
+                                                        <?= number_format($warehouse['available'], 0, '.', '') ?>
                                                         <?= wmsEsc($item['unit']) ?>
 
                                                         <?php if (!$warehouse['eligible']): ?>
@@ -1492,14 +1487,14 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                                 <strong>
                                                     Tổng khả dụng:
-                                                    <?= number_format($stock['available'], 3, ',', '.') ?>
+                                                    <?= number_format($stock['available'], 0, '.', '') ?>
                                                     <?= wmsEsc($item['unit']) ?>
                                                 </strong>
 
                                                 <?php if ($shortage > 0.0005): ?>
                                                     <div class="text-danger fw-bold">
                                                         Thiếu
-                                                        <?= number_format($shortage, 3, ',', '.') ?>
+                                                        <?= number_format($shortage, 0, '.', '') ?>
                                                         <?= wmsEsc($item['unit']) ?>
                                                     </div>
                                                 <?php else: ?>
@@ -1517,23 +1512,13 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                         <?= $item['quantity_per_unit'] === null
                                             ? '—'
-                                            : number_format(
-                                                (float) $item['quantity_per_unit'],
-                                                0,
-                                                ',',
-                                                '.'
-                                            )
+                                            : number_format((float) $item['quantity_per_unit'], 0, '.', '')
                                         ?>
 
                                     </td>
 
                                     <td class="text-end">
-                                        <?= number_format(
-                                            (float) $item['requested_quantity'],
-                                            0,
-                                            ',',
-                                            '.'
-                                        ) ?>
+                                        <?= number_format((float) $item['requested_quantity'], 0, '.', '') ?>
                                     </td>
 
                                     <td>

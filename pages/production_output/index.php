@@ -103,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $remainingQuantity = (float) $plan['planned_quantity'] - (float) $plan['completed_quantity'] - $openQuantity;
         if ($quantity > $remainingQuantity + 0.0005) {
             throw new DomainException(
-                'Số lượng báo cáo vượt kế hoạch còn lại: ' . number_format(max(0, $remainingQuantity), 0, ',', '.') . '.'
+                'Số lượng báo cáo vượt kế hoạch còn lại: ' . number_format(max(0, $remainingQuantity), 0, '.', '') . '.'
             );
         }
 
@@ -267,7 +267,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <?php foreach ($plans as $plan): ?>
                                 <?php $remaining = (float) $plan['planned_quantity'] - (float) $plan['completed_quantity'] - (float) $plan['open_quantity']; ?>
                                 <option value="<?= (int) $plan['id'] ?>" data-remaining="<?= wmsEsc($remaining) ?>">
-                                    <?= wmsEsc($plan['plan_code'] . ' · ' . $plan['sku'] . ' · ' . $plan['product_name'] . ' · còn ' . number_format($remaining, 0, ',', '.') . ' ' . $plan['unit'] . ($plan['order_code'] ? ' · ' . $plan['order_code'] : '')) ?>
+                                    <?= wmsEsc($plan['plan_code'] . ' · ' . $plan['sku'] . ' · ' . $plan['product_name'] . ' · còn ' . number_format($remaining, 0, '.', '') . ' ' . $plan['unit'] . ($plan['order_code'] ? ' · ' . $plan['order_code'] : '')) ?>
                                     <?= (int) $plan['materials_issued'] === 1 ? '' : ' · CHƯA CẤP ĐỦ NVL' ?>
                                 </option>
                             <?php endforeach; ?>
@@ -312,7 +312,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td><?= wmsEsc($request['request_code']) ?></td>
                         <td><?= wmsEsc($request['plan_code']) ?><div class="small text-muted"><?= wmsEsc($request['order_code'] ?? 'Kế hoạch thường') ?></div></td>
                         <td><?= wmsEsc($request['sku'] . ' · ' . $request['product_name']) ?><div class="small text-muted"><?= wmsEsc($request['lot_number']) ?></div></td>
-                        <td><?= number_format((float) $request['requested_quantity'], 0, ',', '.') ?></td>
+                        <td><?= number_format((float) $request['requested_quantity'], 0, '.', '') ?></td>
                         <td><?= wmsEsc($request['qc_code'] ?? 'Chờ kiểm định') ?></td>
                         <td><?= wmsEsc($request['status']) ?></td>
                     </tr>

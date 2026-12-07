@@ -1350,7 +1350,7 @@ $allocationAlerts = [];
 $buyError = false;
 
 $fmtNeed = static function ($n) {
-    return rtrim(rtrim(number_format((float)$n, 3, ',', '.'), '0'), ',');
+    return number_format((float)$n, 0, '.', '');
 };
 
 try {
@@ -2276,10 +2276,7 @@ document.addEventListener('click', function(e) {
         <div class="small text-success mb-1">
             <?= wmsEsc($inspection['qc_code']) ?>
             -
-            <?= wmsEsc(number_format(
-                (float) $inspection['passed_qty'],
-                3, ',', '.'
-            )) ?>
+            <?= wmsEsc(number_format((float) $inspection['passed_qty'], 0, '.', '')) ?>
             (Đạt)
         </div>
 
@@ -2623,7 +2620,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const rows = [];
 
     function format(n) {
-        return Math.ceil(n).toLocaleString('vi-VN');
+        return String(Math.ceil(n));
     }
 
     function parseNumber(value) {

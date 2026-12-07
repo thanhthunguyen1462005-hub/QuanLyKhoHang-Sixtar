@@ -409,7 +409,7 @@ if (
             sendJson(422, [
                 'success' => false,
                 'message' => 'Số lượng tối đa còn cần sản xuất là '
-                    . number_format($remainingToProduce, 3, ',', '.') . '.',
+                    . number_format($remainingToProduce, 0, '.', '') . '.',
                 'remaining_quantity' => $remainingToProduce,
             ]);
         }

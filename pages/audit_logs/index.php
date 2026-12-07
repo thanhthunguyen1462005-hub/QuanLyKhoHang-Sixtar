@@ -254,7 +254,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="custom-table shadow-sm">
         <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-white">
             <h6 class="fw-bold mb-0">Nhật ký thao tác</h6>
-            <span class="badge bg-primary"><?= number_format($totalRows) ?> bản ghi</span>
+            <span class="badge bg-primary"><?= number_format($totalRows, 0, '.', '') ?> bản ghi</span>
         </div>
         <div class="table-responsive">
             <table class="table table-hover align-middle mb-0">

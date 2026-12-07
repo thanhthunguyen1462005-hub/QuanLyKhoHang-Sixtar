@@ -3132,19 +3132,9 @@ if (staffAuditRestricted()) {
             $previewLines[] =
                 $item['sku']
                 . ': '
-                . number_format(
-                    $item['system_quantity'],
-                    0,
-                    ',',
-                    '.'
-                )
+                . number_format($item['system_quantity'], 0, '.', '')
                 . ' → '
-                . number_format(
-                    (float) $item['actual_quantity'],
-                    0,
-                    ',',
-                    '.'
-                )
+                . number_format((float) $item['actual_quantity'], 0, '.', '')
                 . ' '
                 . $item['unit'];
         }
@@ -3415,7 +3405,7 @@ if (staffAuditRestricted()) {
 
                                                     <strong>
 
-                                                        <?= number_format($item['system_quantity'], 0, ',', '.') ?>
+                                                        <?= number_format($item['system_quantity'], 0, '.', '') ?>
 
                                                     </strong>
 
@@ -3450,12 +3440,7 @@ if (staffAuditRestricted()) {
 
                                                         <?= $item['actual_quantity'] === null
                                                             ? '—'
-                                                            : number_format(
-                                                                $item['actual_quantity'],
-                                                                0,
-                                                                ',',
-                                                                '.'
-                                                            ) ?>
+                                                            : number_format($item['actual_quantity'], 0, '.', '') ?>
 
                                                     </strong>
 
@@ -3484,12 +3469,7 @@ if (staffAuditRestricted()) {
                                                         ? '—'
                                                         : (
                                                             ((float) $item['difference'] > 0 ? '+' : '')
-                                                            . number_format(
-                                                                (float) $item['difference'],
-                                                                0,
-                                                                ',',
-                                                                '.'
-                                                            )
+                                                            . number_format((float) $item['difference'], 0, '.', '')
                                                         ) ?>
 
                                                     <span class="audit-unit">

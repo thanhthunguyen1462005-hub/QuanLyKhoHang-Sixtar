@@ -353,7 +353,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <td class="small"><?= wmsEsc($loc['aisle'] . ' · ' . $loc['rack'] . ' · ' . $loc['shelf'] . ' · ' . $loc['bin']) ?></td>
                                     <td class="text-center">
                                         <?php if ((int) $loc['total_qty'] > 0): ?>
-                                            <span class="badge bg-primary"><?= number_format((int) $loc['total_qty']) ?> đv (<?= (int) $loc['lot_count'] ?> lô)</span>
+                                            <span class="badge bg-primary"><?= number_format((int) $loc['total_qty'], 0, '.', '') ?> đv (<?= (int) $loc['lot_count'] ?> lô)</span>
                                         <?php else: ?>
                                             <span class="badge bg-light text-muted border">Trống</span>
                                         <?php endif; ?>
@@ -406,7 +406,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <div class="small fw-semibold"><?= wmsEsc($item['product_name']) ?></div>
                                         <span class="badge bg-secondary"><?= wmsEsc($item['lot_number']) ?></span>
                                     </td>
-                                    <td class="text-end fw-bold"><?= number_format((int) $item['stock_quantity']) ?> <?= wmsEsc($item['unit']) ?></td>
+                                    <td class="text-end fw-bold"><?= number_format((int) $item['stock_quantity'], 0, '.', '') ?> <?= wmsEsc($item['unit']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <?php if ($stockItems === []): ?>

@@ -484,8 +484,8 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-white">
             <div>
                 <h6 class="fw-bold mb-1">Danh sách tồn kho theo vị trí và số lô</h6>
-                <span class="small text-muted">Hiển thị <?= number_format(count($inventoryRows)) ?> /
-                    <?= number_format($totalRows) ?> dòng</span>
+                <span class="small text-muted">Hiển thị <?= number_format(count($inventoryRows), 0, '.', '') ?> /
+                    <?= number_format($totalRows, 0, '.', '') ?> dòng</span>
             </div>
             <a href="<?= htmlspecialchars($exportUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline-success btn-sm">
                 <i class="fa-solid fa-file-csv me-1"></i>Xuất CSV
@@ -570,7 +570,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             </td>
                             <td class="text-center">
                                 <span class="fs-6 fw-bold <?= $isLow ? 'text-danger' : 'text-primary' ?>">
-                                    <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
+                                    <?= number_format((float) $item['quantity'], 0, '.', '') ?>
                                     <?= htmlspecialchars($item['unit'], ENT_QUOTES, 'UTF-8') ?>
                                 </span>
                                 <div class="text-muted" style="font-size: 0.72rem;">
@@ -586,15 +586,15 @@ include __DIR__ . '/../../includes/navbar.php';
         Kh&#244;ng &#273;&#432;&#7907;c c&#7845;p ph&#225;t
     </div>
 <?php else: ?>
-Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 0, ',', '.') ?>
+Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 0, '.', '') ?>
                                     · Khả dụng SKU:
-                                    <?= number_format((float) $item['product_available_quantity'], 0, ',', '.') ?>
-                                    · Min: <?= number_format((int) $item['min_stock']) ?> | Max:
-                                    <?= number_format((int) $item['max_stock']) ?>
+                                    <?= number_format((float) $item['product_available_quantity'], 0, '.', '') ?>
+                                    · Min: <?= number_format((int) $item['min_stock'], 0, '.', '') ?> | Max:
+                                    <?= number_format((int) $item['max_stock'], 0, '.', '') ?>
 <?php endif; ?>
                                     <?php if ((float) $item['reserved_quantity'] > 0): ?>
                                         <div>Đã giữ tại vị trí:
-                                            <?= number_format((float) $item['reserved_quantity'], 0, ',', '.') ?>
+                                            <?= number_format((float) $item['reserved_quantity'], 0, '.', '') ?>
                                         </div>
                                     <?php endif; ?>
                                 </div>
@@ -660,8 +660,8 @@ Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 0, 
                     <a class="page-link" href="<?= htmlspecialchars($pageLink(max(1, $page - 1)), ENT_QUOTES, 'UTF-8') ?>"
                         aria-label="Trang trước">Trước</a>
                 </li>
-                <li class="page-item disabled"><span class="page-link">Trang <?= number_format($page) ?> /
-                        <?= number_format($totalPages) ?></span></li>
+                <li class="page-item disabled"><span class="page-link">Trang <?= number_format($page, 0, '.', '') ?> /
+                        <?= number_format($totalPages, 0, '.', '') ?></span></li>
                 <li class="page-item <?= $page >= $totalPages ? 'disabled' : '' ?>">
                     <a class="page-link"
                         href="<?= htmlspecialchars($pageLink(min($totalPages, $page + 1)), ENT_QUOTES, 'UTF-8') ?>"

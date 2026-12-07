@@ -449,7 +449,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     </div>
                     <div class="col-md-3"><small class="text-muted">Kho / số lượng đạt</small>
                         <div class="fw-semibold"><?= wmsEsc($request['warehouse_code']) ?> /
-                            <?= number_format((float) $request['passed_quantity'], 0, ',', '.') ?>
+                            <?= number_format((float) $request['passed_quantity'], 0, '.', '') ?>
                             <?= wmsEsc($request['unit']) ?>
                         </div>
                     </div>
@@ -476,7 +476,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="alert alert-primary">
         Số lượng được duyệt:
         <strong>
-            <?= number_format($approvedQty, 0, ',', '.') ?>
+            <?= number_format($approvedQty, 0, '.', '') ?>
             <?= wmsEsc($request['unit']) ?>
         </strong>
     </div>
@@ -528,7 +528,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <?php elseif ($cap['available_units'] <= 0): ?>
         Hết tải trọng
     <?php else: ?>
-        Còn chứa <?= number_format($cap['available_units'], 0, ',', '.') ?>
+        Còn chứa <?= number_format($cap['available_units'], 0, '.', '') ?>
         <?= wmsEsc($request['unit']) ?>
     <?php endif; ?>
 </option>
@@ -611,11 +611,11 @@ include __DIR__ . '/../../includes/navbar.php';
     const locationCount = availableOptions.length;
 
     function format(value) {
-        return Number(value).toLocaleString('vi-VN') + ' ' + unit;
+        return Number(value).toFixed(0) + ' ' + unit;
     }
 
     function kg(value) {
-        return Number(value || 0).toLocaleString('vi-VN') + ' kg';
+        return Number(value || 0).toFixed(0) + ' kg';
     }
 
     function update() {

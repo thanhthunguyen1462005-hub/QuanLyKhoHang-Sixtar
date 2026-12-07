@@ -536,18 +536,12 @@ if ($currentUser['role'] === ROLE_WORKSHOP) {
                             </td>
 
                             <td>
-                                <?= number_format(
-                                    (float) $plan['planned_quantity'],
-                                    0, ',', '.'
-                                ) ?>
+                                <?= number_format((float) $plan['planned_quantity'], 0, '.', '') ?>
                                 <?= $esc($plan['unit']) ?>
                             </td>
 
                             <td>
-                                <?= number_format(
-                                    (float) $plan['completed_quantity'],
-                                    0, ',', '.'
-                                ) ?>
+                                <?= number_format((float) $plan['completed_quantity'], 0, '.', '') ?>
                             </td>
 
                             <td class="small">
@@ -1427,7 +1421,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                         <code><?= wmsEsc($item['location_code']) ?></code>
                                     </td>
                                     <td class="fw-bold text-danger">
-                                        <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
+                                        <?= number_format((float) $item['quantity'], 0, '.', '') ?>
                                         <?= wmsEsc($item['unit']) ?>
                                     </td>
                                     <td>
@@ -1519,7 +1513,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                         </div>
                                     </td>
                                     <td>
-                                        <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
+                                        <?= number_format((float) $item['quantity'], 0, '.', '') ?>
                                         <?= wmsEsc($item['unit']) ?>
                                     </td>
                                     <td>
@@ -1592,7 +1586,7 @@ if ($currentUser['role'] === ROLE_STAFF) {
                                     <td><?= wmsEsc($item['lot_number']) ?></td>
 
                                     <td>
-                                        <?= number_format((float) $item['quantity'], 0, ',', '.') ?>
+                                        <?= number_format((float) $item['quantity'], 0, '.', '') ?>
                                         <?= wmsEsc($item['unit']) ?>
                                     </td>
 
@@ -2229,7 +2223,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
                         <div class="stat-label">Mặt hàng & nguyên liệu (SKU)</div>
-                        <div class="stat-value mt-2"><?= number_format($stats['total_skus']) ?></div>
+                        <div class="stat-value mt-2"><?= number_format($stats['total_skus'], 0, '.', '') ?></div>
                         <div class="small text-muted mt-1">
                             <span class="text-muted fw-semibold">Dữ liệu mẫu</span>
                         </div>
@@ -2247,7 +2241,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="d-flex justify-content-between align-items-start">
                     <div>
                         <div class="stat-label">Dòng tồn kho đang quản lý</div>
-                        <div class="stat-value mt-2"><?= number_format($stats['inventory_lines']) ?></div>
+                        <div class="stat-value mt-2"><?= number_format($stats['inventory_lines'], 0, '.', '') ?></div>
                         <div class="small text-muted mt-1">
                             Theo mặt hàng, lô và vị trí
                         </div>
@@ -2371,7 +2365,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 </div>
                                                 <div class="d-flex justify-content-between text-muted"
                                                     style="font-size: 0.7rem; margin-top: 4px;">
-                                                    <span><?= number_format($st['used']) ?> / <?= number_format($st['cap']) ?>
+                                                    <span><?= number_format($st['used'], 0, '.', '') ?> / <?= number_format($st['cap'], 0, '.', '') ?>
                                                         m³</span>
                                                     <span><?= $st['items'] ?> SKU</span>
                                                 </div>
@@ -2412,7 +2406,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 </div>
                                                 <div class="d-flex justify-content-between text-muted"
                                                     style="font-size: 0.7rem; margin-top: 4px;">
-                                                    <span><?= number_format($st['used']) ?> / <?= number_format($st['cap']) ?>
+                                                    <span><?= number_format($st['used'], 0, '.', '') ?> / <?= number_format($st['cap'], 0, '.', '') ?>
                                                         m³</span>
                                                     <span><?= $st['items'] ?> SKU</span>
                                                 </div>

@@ -3228,12 +3228,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                         <td>
 
-                            <?= number_format(
-                                (float) $issue['total_quantity'],
-                                0,
-                                ',',
-                                '.'
-                            ) ?>
+                            <?= number_format((float) $issue['total_quantity'], 0, '.', '') ?>
 
                         </td>
 
@@ -3547,12 +3542,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                             <td class="fw-bold">
 
-                                                <?= number_format(
-                                                    (float) ($isIssued ? $item['actual_quantity'] : $item['requested_quantity']),
-                                                    0,
-                                                    ',',
-                                                    '.'
-                                                ) ?>
+                                                <?= number_format((float) ($isIssued ? $item['actual_quantity'] : $item['requested_quantity']), 0, '.', '') ?>
 
                                             </td>
 
@@ -3874,7 +3864,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         </td>
                         <td><?= wmsEsc($position['location_code']) ?></td>
                         <td class="fw-bold text-success">
-                            <?= wmsEsc(number_format((float)$position['stock_quantity'], 0, ',', '.')) ?>
+                            <?= wmsEsc(number_format((float)$position['stock_quantity'], 0, '.', '')) ?>
                             <?= wmsEsc($position['unit']) ?>
                         </td>
 
@@ -4390,7 +4380,7 @@ $rawProductRows = $rawProductQuery->fetchAll(
 </td>
 
 <td class="text-success fw-bold">
-                        <?= rtrim(rtrim(number_format((float)$position['lot_available'], 3, ',', '.'), '0'), ',') ?>
+                        <?= number_format((float)$position['lot_available'], 0, '.', '') ?>
                         <?= wmsEsc($position['unit']) ?>
                     </td>
 
@@ -4743,7 +4733,7 @@ document.addEventListener('DOMContentLoaded', () => {
         '.finished-direct-qty, .finished-qty';
 
     const format = value =>
-        new Intl.NumberFormat('vi-VN').format(value);
+        Number(value).toFixed(0);
 
     function getActivePanel() {
         return Array.from(

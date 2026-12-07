@@ -143,12 +143,12 @@ include __DIR__ . '/../../includes/navbar.php';
                         </div>
                     </td>
                     <td><?= wmsEsc($line['delivery_date'] ?? '—') ?></td>
-                    <td><?= number_format($line['ordered_qty']) ?></td>
-                    <td><?= number_format($line['shipped_qty']) ?></td>
-                    <td><?= number_format($line['stock_covered']) ?></td>
-                    <td><?= number_format($line['planned_qty']) ?></td>
+                    <td><?= number_format($line['ordered_qty'], 0, '.', '') ?></td>
+                    <td><?= number_format($line['shipped_qty'], 0, '.', '') ?></td>
+                    <td><?= number_format($line['stock_covered'], 0, '.', '') ?></td>
+                    <td><?= number_format($line['planned_qty'], 0, '.', '') ?></td>
                     <td class="text-danger fw-bold">
-                        <?= number_format($line['production_quantity']) ?>
+                        <?= number_format($line['production_quantity'], 0, '.', '') ?>
                         thùng
                     </td>
                 </tr>
@@ -195,13 +195,13 @@ include __DIR__ . '/../../includes/navbar.php';
                         </div>
                     </td>
                     <td class="text-danger fw-bold">
-                        <?= number_format($item['stock_quantity']) ?>
+                        <?= number_format($item['stock_quantity'], 0, '.', '') ?>
                     </td>
-                    <td><?= number_format($item['min_stock']) ?></td>
-                    <td><?= number_format($item['max_stock']) ?></td>
-                    <td><?= number_format($item['planned_quantity']) ?></td>
+                    <td><?= number_format($item['min_stock'], 0, '.', '') ?></td>
+                    <td><?= number_format($item['max_stock'], 0, '.', '') ?></td>
+                    <td><?= number_format($item['planned_quantity'], 0, '.', '') ?></td>
                     <td class="fw-bold">
-                        <?= number_format($item['replenish_quantity']) ?>
+                        <?= number_format($item['replenish_quantity'], 0, '.', '') ?>
                         <?= wmsEsc($item['unit']) ?>
                     </td>
                 </tr>
@@ -260,10 +260,10 @@ include __DIR__ . '/../../includes/navbar.php';
                         <tr>
                             <td><?= htmlspecialchars($material['sku']) ?></td>
                             <td><?= htmlspecialchars($material['name']) ?></td>
-                            <td><?= number_format((float)$material['stock'], 0, ',', '.') ?></td>
-                            <td><?= number_format((float)$material['reserved'], 0, ',', '.') ?></td>
+                            <td><?= number_format((float)$material['stock'], 0, '.', '') ?></td>
+                            <td><?= number_format((float)$material['reserved'], 0, '.', '') ?></td>
                             <td class="fw-bold">
-                                <?= number_format((float)$material['available'], 0, ',', '.') ?>
+                                <?= number_format((float)$material['available'], 0, '.', '') ?>
                             </td>
                             <td><?= htmlspecialchars($material['unit']) ?></td>
                         </tr>
@@ -306,7 +306,7 @@ include __DIR__ . '/../../includes/navbar.php';
               <option value="<?= wmsEsc($line['order_code'] . '|' . (int) $line['product_id']) ?>"
                       data-product-id="<?= (int) $line['product_id'] ?>"
                       data-max-quantity="<?= (int) $line['production_quantity'] ?>">
-                <?= wmsEsc($line['order_code'] . ' · ' . $line['sku'] . ' · ' . $line['product_name'] . ' · cần sản xuất ' . number_format((float) $line['production_quantity'], 0, ',', '.')) ?>
+                <?= wmsEsc($line['order_code'] . ' · ' . $line['sku'] . ' · ' . $line['product_name'] . ' · cần sản xuất ' . number_format((float) $line['production_quantity'], 0, '.', '')) ?>
               </option>
             <?php endforeach; ?>
           </select>
@@ -406,7 +406,7 @@ include __DIR__ . '/../../includes/navbar.php';
         }[ch]));
 
     const formatNumber = n =>
-        Number(n).toLocaleString('vi-VN');
+        Number(n).toFixed(0);
 
     const formatDate = date => {
         const parts = String(date ?? '').split('-');

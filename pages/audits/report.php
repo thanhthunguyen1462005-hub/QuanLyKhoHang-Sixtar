@@ -51,7 +51,7 @@ function auditReportValidDate($value): bool
 
 function auditReportQty($value): string
 {
-    return number_format((float) $value, 0, ',', '.');
+    return number_format((float) $value, 0, '.', '');
 }
 
 /*

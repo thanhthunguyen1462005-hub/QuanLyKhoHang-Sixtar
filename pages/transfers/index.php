@@ -2055,7 +2055,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <div class="border rounded p-2">
                             Số lượng đề xuất
                             <div class="fw-bold">
-                                <?= number_format($requested, 0, ',', '.') ?>
+                                <?= number_format($requested, 0, '.', '') ?>
                             </div>
                         </div>
 
@@ -2068,7 +2068,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <div class="fw-bold">
                                 <?= in_array($stage, ['PENDING','READY','REJECTED'], true)
                                     ? 0
-                                    : number_format($out, 0, ',', '.') ?>
+                                    : number_format($out, 0, '.', '') ?>
                             </div>
                         </div>
 
@@ -2079,7 +2079,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <div class="border rounded p-2">
                             Đã thực nhận
                             <div class="fw-bold">
-                                <?= number_format($received, 0, ',', '.') ?>
+                                <?= number_format($received, 0, '.', '') ?>
                             </div>
                         </div>
 
@@ -2162,7 +2162,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <?= wmsEsc(
                                             $w['code']
                                             . ' | Khả dụng: '
-                                            . number_format($available, 0, ',', '.')
+                                            . number_format($available, 0, '.', '')
                                         ) ?>
 
                                     </option>
@@ -2328,7 +2328,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                             <td><?= wmsEsc($pos['expiry_date']) ?></td>
 
                                             <td>
-                                                <?= number_format((int)$pos['available'], 0, ',', '.') ?>
+                                                <?= number_format((int)$pos['available'], 0, '.', '') ?>
                                                 <?= wmsEsc($pos['unit']) ?>
                                             </td>
 
@@ -2417,7 +2417,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                             <td><?= wmsEsc($item['lot_number']) ?></td>
 
                                             <td>
-                                                <?= number_format((int)$item['quantity'], 0, ',', '.') ?>
+                                                <?= number_format((int)$item['quantity'], 0, '.', '') ?>
                                                 <?= wmsEsc($item['unit']) ?>
                                             </td>
 
@@ -2491,12 +2491,12 @@ include __DIR__ . '/../../includes/navbar.php';
 
                         <div>
                             Thiếu so với yêu cầu:
-                            <?= number_format($requested - $out, 0, ',', '.') ?>
+                            <?= number_format($requested - $out, 0, '.', '') ?>
                         </div>
 
                         <div>
                             Thiếu trong quá trình vận chuyển:
-                            <?= number_format($out - $received, 0, ',', '.') ?>
+                            <?= number_format($out - $received, 0, '.', '') ?>
                         </div>
 
                         <div>
@@ -2577,7 +2577,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                             <td><?= wmsEsc($item['source_location']) ?></td>
 
-                                            <td><?= number_format((int)$item['quantity'], 0, ',', '.') ?></td>
+                                            <td><?= number_format((int)$item['quantity'], 0, '.', '') ?></td>
 
                                             <td><?= wmsEsc($item['destination_location'] ?? 'Chưa nhập') ?></td>
 

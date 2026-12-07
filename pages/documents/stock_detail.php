@@ -184,11 +184,11 @@ include __DIR__ . '/../../includes/navbar.php';
                             <td><?= wmsEsc($item['lot_number']) ?></td>
                             <td><?= wmsEsc($item['location_code']) ?></td>
                             <?php if ($isReceipt): ?>
-                                <td class="text-end"><?= number_format((float) $item['quantity'], 0, ',', '.') ?> <?= wmsEsc($item['unit']) ?></td>
+                                <td class="text-end"><?= number_format((float) $item['quantity'], 0, '.', '') ?> <?= wmsEsc($item['unit']) ?></td>
                                 <td class="text-end"><?= number_format((float) $item['unit_price'], 2, ',', '.') ?></td>
                             <?php else: ?>
-                                <td class="text-end"><?= number_format((float) $item['requested_quantity'], 0, ',', '.') ?> <?= wmsEsc($item['unit']) ?></td>
-                                <td class="text-end"><?= number_format((float) $item['actual_quantity'], 0, ',', '.') ?> <?= wmsEsc($item['unit']) ?></td>
+                                <td class="text-end"><?= number_format((float) $item['requested_quantity'], 0, '.', '') ?> <?= wmsEsc($item['unit']) ?></td>
+                                <td class="text-end"><?= number_format((float) $item['actual_quantity'], 0, '.', '') ?> <?= wmsEsc($item['unit']) ?></td>
                             <?php endif; ?>
                         </tr>
                     <?php endforeach; ?>
