@@ -90,7 +90,9 @@ function materialRequestRemaining(
 function materialWarehouseAvailability(
     PDO $pdo,
     int $warehouseId,
-    int $excludeRequestId
+    int $excludeRequestId,
+    bool $datePriority = false,
+    int $excludeIssueId = 0
 ): array {
 
     $q = $pdo->prepare(
@@ -142,6 +144,103 @@ function materialWarehouseAvailability(
 
         $available[(int) $row['product_id']] =
             (float) $row['qty'];
+    }
+
+    /* WMS_RAW_DATE_PRIORITY_V1 */
+
+    if ($datePriority) {
+
+        // Protect quantities already assigned to pending issues.
+
+        $pendingQuery = $pdo->prepare("
+            SELECT sii.product_id,
+                   SUM(sii.requested_quantity) AS qty
+            FROM stock_issues si
+            JOIN stock_issue_items sii
+                ON sii.stock_issue_id = si.id
+            WHERE si.warehouse_id = ?
+              AND si.id <> ?
+              AND si.issue_type = 'TO_WORKSHOP'
+              AND si.defective_return_id IS NULL
+              AND si.status IN ('WAITING_APPROVAL','APPROVED')
+            GROUP BY sii.product_id
+        ");
+
+        $pendingQuery->execute([
+            $warehouseId,
+            $excludeIssueId
+        ]);
+
+        foreach ($pendingQuery->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $pid = (int)$row['product_id'];
+
+            $available[$pid] = max(
+                0,
+                ($available[$pid] ?? 0) - (float)$row['qty']
+            );
+        }
+
+        // An existing issue can complete its handover.
+        // Do not revoke its previously allocated stock.
+
+        if ($excludeIssueId > 0) {
+            return $available;
+        }
+
+        // Protect only earlier material requirements.
+
+        $earlierQuery = $pdo->prepare("
+            SELECT mr.id, mr.request_code
+            FROM material_requests mr
+            JOIN material_requests current_request
+                ON current_request.id = ?
+            WHERE mr.approved_warehouse_id = ?
+              AND mr.status = 'APPROVED'
+              AND mr.id <> current_request.id
+              AND (
+                  COALESCE(mr.needed_date, '9999-12-31'),
+                  COALESCE(mr.approved_at, mr.created_at),
+                  mr.id
+              ) < (
+                  COALESCE(current_request.needed_date, '9999-12-31'),
+                  COALESCE(current_request.approved_at, current_request.created_at),
+                  current_request.id
+              )
+            ORDER BY
+                COALESCE(mr.needed_date, '9999-12-31'),
+                COALESCE(mr.approved_at, mr.created_at),
+                mr.id
+        ");
+
+        $earlierQuery->execute([
+            $excludeRequestId,
+            $warehouseId
+        ]);
+
+        $earlierRequests = $earlierQuery->fetchAll(
+            PDO::FETCH_ASSOC
+        );
+
+        foreach ($earlierRequests as $earlier) {
+
+            $remaining = materialRequestRemaining(
+                $pdo,
+                (int)$earlier['id'],
+                $earlier['request_code']
+            );
+
+            foreach ($remaining as $pid => $qty) {
+                $available[$pid] = max(
+                    0,
+                    round(
+                        ($available[$pid] ?? 0) - $qty,
+                        3
+                    )
+                );
+            }
+        }
+
+        return $available;
     }
 
     /*

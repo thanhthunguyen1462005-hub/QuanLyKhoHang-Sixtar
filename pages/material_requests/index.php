@@ -400,6 +400,7 @@ try {
             mr.id,
             mr.request_code,
             mr.status,
+            mr.approved_warehouse_id,
             mr.needed_date,
             mr.priority,
             mr.note,
@@ -429,6 +430,73 @@ try {
     );
     $requestsQuery->execute($workshopParams);
     $requests = $requestsQuery->fetchAll(PDO::FETCH_ASSOC);
+
+    $dateShortages = [];
+    $dateCanReassign = [];
+
+    if ($canApprove) {
+
+        foreach ($requests as $requestRow) {
+
+            if ($requestRow['status'] !== 'APPROVED') {
+                continue;
+            }
+
+            $rid = (int)$requestRow['id'];
+            $wid = (int)$requestRow['approved_warehouse_id'];
+
+            if ($wid <= 0) {
+                continue;
+            }
+
+            $needed = materialRequestRemaining(
+                $pdo,
+                $rid,
+                $requestRow['request_code']
+            );
+
+            $available = materialWarehouseAvailability(
+                $pdo,
+                $wid,
+                $rid,
+                true
+            );
+
+            foreach ($needed as $pid => $qty) {
+
+                if (($available[$pid] ?? 0) + 0.0005 < $qty) {
+                    $dateShortages[$rid] = true;
+                    break;
+                }
+            }
+
+            if (empty($dateShortages[$rid])) {
+                continue;
+            }
+
+            $existingIssue = $pdo->prepare("
+                SELECT COUNT(*)
+                FROM stock_issues
+                WHERE reference_doc = ?
+                  AND issue_type = 'TO_WORKSHOP'
+                  AND defective_return_id IS NULL
+                  AND status IN (
+                      'DRAFT',
+                      'WAITING_APPROVAL',
+                      'APPROVED',
+                      'ISSUED'
+                  )
+            ");
+
+            $existingIssue->execute([
+                $requestRow['request_code']
+            ]);
+
+            $dateCanReassign[$rid] =
+                (int)$existingIssue->fetchColumn() === 0;
+        }
+    }
+
 
     // Xem chi tiết phiếu.
     if ($selectedRequestId !== null) {
@@ -1018,6 +1086,24 @@ include __DIR__ . '/../../includes/navbar.php';
                                 </span>
 
                                 <?php if (
+                                    $canApprove &&
+                                    !empty($dateShortages[(int)$request['id']])
+                                ): ?>
+                                    <small class="d-block text-danger fw-bold mt-1">
+                                        Kho chưa đủ nguyên liệu
+                                    </small>
+                                    <?php if (!empty($dateCanReassign[(int)$request['id']])): ?>
+                                        <small class="text-muted">
+                                            Có thể chỉ định lại kho
+                                        </small>
+                                    <?php else: ?>
+                                        <small class="text-muted">
+                                            Cần xử lý phiếu đã lập hoặc bổ sung hàng
+                                        </small>
+                                    <?php endif; ?>
+                                <?php endif; ?>
+
+                                <?php if (
                                     $request['status'] === 'REJECTED'
                                     && $request['rejection_reason']
                                 ): ?>
@@ -1042,7 +1128,13 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                 <?php if (
                                     $canApprove
-                                    && $request['status'] === 'PENDING'
+                                    && (
+                                        $request['status'] === 'PENDING'
+                                        || (
+                                            $request['status'] === 'APPROVED'
+                                            && !empty($dateCanReassign[(int)$request['id']])
+                                        )
+                                    )
                                 ): ?>
 
                                     <form
