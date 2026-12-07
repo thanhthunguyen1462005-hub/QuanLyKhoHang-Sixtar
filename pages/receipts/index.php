@@ -259,10 +259,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $salesOrderQuery->execute(['order_code' => $productionOrderCode]);
                     $productionOrder = $salesOrderQuery->fetch();
                     if (
-                        $productionOrder === false || $productionOrder['status'] !== 'APPROVED'
-                        || (int) $productionOrder['approved_warehouse_id'] !== (int) $receipt['warehouse_id']
+                        $productionOrder === false
                     ) {
-                        throw new DomainException('Đơn bán của kế hoạch không còn được duyệt hoặc không khớp kho nhập.');
+                        throw new DomainException('Không tìm thấy đơn hàng liên kết với kế hoạch sản xuất.');
                     }
                     $productionOrderId = (int) $productionOrder['id'];
                 }

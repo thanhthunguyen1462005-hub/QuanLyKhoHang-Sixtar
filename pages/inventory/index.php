@@ -256,6 +256,7 @@ if ($pdo === null) {
         $countQuery = $pdo->prepare('SELECT COUNT(*) ' . $fromSql . $whereSql);
         $countQuery->execute($parameters);
         $totalRows = (int) $countQuery->fetchColumn();
+        $pageSize = max(1, $totalRows);
         $totalPages = max(1, (int) ceil($totalRows / $pageSize));
         $page = min($page, $totalPages);
 

@@ -160,6 +160,7 @@ function rawManualIssueChoices(
 
         $row['remaining'] = $needed;
         $row['request_limit'] = $limit;
+        $row['lot_available'] = (float)$row['available'];
         $row['available'] = $available;
 
         $result[] = $row;
@@ -4389,7 +4390,7 @@ $rawProductRows = $rawProductQuery->fetchAll(
 </td>
 
 <td class="text-success fw-bold">
-                        <?= number_format((float)$position['available'], 0, ',', '.') ?>
+                        <?= rtrim(rtrim(number_format((float)$position['lot_available'], 3, ',', '.'), '0'), ',') ?>
                         <?= wmsEsc($position['unit']) ?>
                     </td>
 

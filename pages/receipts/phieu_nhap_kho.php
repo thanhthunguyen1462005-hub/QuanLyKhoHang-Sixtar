@@ -451,44 +451,47 @@ try {
 
 
     // 14. Cập nhật trạng thái đơn mua hàng
-    // Không tự cộng số lượng thiếu vào số lượng đã nhận.
+    /* WMS_RAW_RECEIVE_COMPLETE_V2 */
 
-    $update = $pdo->prepare("
-        UPDATE purchase_orders
-
-        SET status = 'COMPLETED'
-
-        WHERE id = ?
-            AND status = 'APPROVED_FOR_RECEIPT'
-
-            AND NOT EXISTS (
-                SELECT 1
-                FROM po_items
-                WHERE po_id = ?
-                    AND received_qty < ordered_qty
-            )
+    $pending = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM raw_material_inbound_requests
+        WHERE po_id = ?
+          AND status IN (
+              'WAITING_RECEIPT',
+              'RECEIPT_CREATED'
+          )
     ");
 
-    $update->execute([
-        $r['po_id'],
-        $r['po_id']
-    ]);
+    $pending->execute([$r['po_id']]);
 
-    if ($update->rowCount() === 1) {
+    if ((int)$pending->fetchColumn() === 0) {
 
-        logStatusHistory(
-            $pdo,
-            'PURCHASE_ORDER',
-            $r['po_code'],
-            'APPROVED_FOR_RECEIPT',
-            'COMPLETED',
-            'Kho'
-        );
+        $update = $pdo->prepare("
+            UPDATE purchase_orders
+            SET status = 'COMPLETED'
+            WHERE id = ?
+              AND status = 'APPROVED_FOR_RECEIPT'
+        ");
 
+        $update->execute([$r['po_id']]);
+
+        if ($update->rowCount() === 1) {
+
+            logStatusHistory(
+                $pdo,
+                'PURCHASE_ORDER',
+                $r['po_code'],
+                'APPROVED_FOR_RECEIPT',
+                'COMPLETED',
+                'Kho'
+            );
+
+        }
     }
 
 
-    // 15. Ghi nhận lịch sử và chênh lệch nhập kho
+// 15. Ghi nhận lịch sử và chênh lệch nhập kho
 
     logStatusHistory(
         $pdo,
