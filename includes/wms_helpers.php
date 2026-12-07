@@ -327,6 +327,156 @@ function adjustInventoryStock(
     return ['before' => $before, 'after' => $after];
 }
 
+// WMS_NO_ORDER_PRE_RESERVATION
+
+function wmsCustomerStockSql(
+    string $item,
+    string $warehouse,
+    string $product
+): string {
+    return "(SELECT COALESCE(
+                SUM(FLOOR(GREATEST(0, LEAST(
+                    fi.quantity,
+                    fi.quantity - fi.reserved_quantity
+                    + COALESCE(fr.reserved_quantity - fr.issued_quantity, 0)
+                )))), 0)
+            FROM inventory fi
+            JOIN warehouses fw ON fw.id = fi.warehouse_id
+            JOIN products fp ON fp.id = fi.product_id
+            JOIN product_lots fl
+                ON fl.id = fi.lot_id
+                AND fl.product_id = fi.product_id
+            JOIN warehouse_locations fwl
+                ON fwl.id = fi.location_id
+                AND fwl.warehouse_id = fi.warehouse_id
+            LEFT JOIN sales_order_inventory_reservations fr
+                ON fr.inventory_id = fi.id
+                AND fr.sales_order_item_id = {$item}
+            WHERE fi.warehouse_id = {$warehouse}
+              AND fi.product_id = {$product}
+              AND fw.type = 'FINISHED_GOODS'
+              AND fw.status = 'ACTIVE'
+              AND fw.is_audit_locked = 0
+              AND fp.type = 'FINISHED_GOODS'
+              AND fp.status = 'ACTIVE'
+              AND fl.qc_status = 'PASSED'
+              AND fl.expiry_date >= CURDATE()
+              AND fwl.status = 1)";
+}
+
+function wmsCustomerStockAvailable(
+    PDO $pdo,
+    int $itemId,
+    int $warehouseId,
+    int $productId
+): float {
+    $q = $pdo->prepare(
+        'SELECT ' . wmsCustomerStockSql(
+            ':item',
+            ':warehouse',
+            ':product'
+        )
+    );
+
+    $q->execute([
+        'item' => $itemId,
+        'warehouse' => $warehouseId,
+        'product' => $productId,
+    ]);
+
+    return (float)$q->fetchColumn();
+}
+
+function wmsReleaseUnusedSalesReservations(
+    PDO $pdo,
+    ?string $reference = null
+): float {
+
+    if (!$pdo->inTransaction()) {
+        throw new RuntimeException('Transaction required.');
+    }
+
+    $sql = "
+        SELECT r.id, r.inventory_id,
+               r.reserved_quantity - r.issued_quantity AS held
+        FROM sales_order_inventory_reservations r
+        JOIN sales_order_items soi
+            ON soi.id = r.sales_order_item_id
+        JOIN sales_orders so
+            ON so.id = soi.sales_order_id
+        WHERE r.reserved_quantity > r.issued_quantity
+
+          AND NOT EXISTS (
+              SELECT 1
+              FROM stock_issues si
+              WHERE BINARY si.reference_doc = BINARY so.order_code
+                AND si.issue_type = 'TO_CUSTOMER'
+                AND si.defective_return_id IS NULL
+                AND si.status IN (
+                    'DRAFT',
+                    'WAITING_APPROVAL',
+                    'APPROVED'
+                )
+          )
+    ";
+
+    $params = [];
+
+    if ($reference !== null) {
+        $sql .= " AND so.order_code = ?";
+        $params[] = $reference;
+    }
+
+    $sql .= " ORDER BY r.inventory_id, r.id FOR UPDATE";
+
+    $q = $pdo->prepare($sql);
+    $q->execute($params);
+
+    $releaseInventory = $pdo->prepare("
+        UPDATE inventory
+        SET reserved_quantity = reserved_quantity - ?
+        WHERE id = ?
+          AND reserved_quantity >= ?
+    ");
+
+    $releaseReservation = $pdo->prepare("
+        UPDATE sales_order_inventory_reservations
+        SET reserved_quantity = issued_quantity
+        WHERE id = ?
+    ");
+
+    $released = 0.0;
+
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+
+        $held = (float)$row['held'];
+
+        $releaseInventory->execute([
+            $held,
+            $row['inventory_id'],
+            $held
+        ]);
+
+        if ($releaseInventory->rowCount() !== 1) {
+            throw new RuntimeException(
+                'Reservation mismatch: ' . $row['id']
+            );
+        }
+
+        $releaseReservation->execute([$row['id']]);
+
+        if ($releaseReservation->rowCount() !== 1) {
+            throw new RuntimeException(
+                'Cannot release reservation: ' . $row['id']
+            );
+        }
+
+        $released += $held;
+    }
+
+    return $released;
+}
+
 function reserveAvailableForSalesOrderItem(
     PDO $pdo,
     int $salesOrderItemId,

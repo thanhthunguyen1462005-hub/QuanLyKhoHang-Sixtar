@@ -146,7 +146,52 @@ $alertStats['total'] += count($finishedOrderAlerts);
             </div>
         <?php endif; ?>
 
-        <div class="dropdown">
+        <?php if (hasRole(ROLE_PLANNING, ROLE_MANAGER) && canAccessPage('production_planning')): ?>
+    <?php
+
+    require_once __DIR__ . '/production_demand_helpers.php';
+
+    $planningAlertCount = 0;
+
+    try {
+        $planningPdo = Database::getConnection();
+
+        if ($planningPdo instanceof PDO) {
+
+            $planningAlerts = productionDemandSnapshot($planningPdo);
+
+            $planningAlertCount = count(
+                $planningAlerts['orders']
+            );
+
+            foreach ($planningAlerts['low_stock'] as $alert) {
+                if ((float)$alert['replenish_quantity'] > 0) {
+                    $planningAlertCount++;
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('Planning notification: ' . $e->getMessage());
+    }
+    ?>
+
+    <a href="<?= BASE_URL ?>/pages/production_planning/#productionDemand"
+       class="btn btn-light position-relative"
+       title="Nhu cầu sản xuất">
+
+        <i class="fa-solid fa-clipboard-list text-primary"></i>
+
+        <?php if ($planningAlertCount > 0): ?>
+            <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger">
+                <?= $planningAlertCount ?>
+            </span>
+        <?php endif; ?>
+
+    </a>
+
+<?php endif; ?>
+
+<div class="dropdown">
             <button class="btn d-flex align-items-center gap-2 border-0 bg-transparent dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
                 <span class="user-menu-icon"><i class="fa-solid <?= htmlspecialchars(ROLES_LIST[$currentUser['role']]['icon'], ENT_QUOTES, 'UTF-8') ?>"></i></span>
                 <span class="text-start d-none d-sm-block">

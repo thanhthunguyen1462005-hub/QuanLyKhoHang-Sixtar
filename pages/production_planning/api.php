@@ -276,6 +276,21 @@ if (
     $note = trim((string) ($_POST['note'] ?? ''));
     $orderCode = trim(is_string($_POST['order_code'] ?? null) ? $_POST['order_code'] : '');
 
+    $planType = $_POST['plan_type'] ?? (
+        $orderCode !== '' ? 'ORDER' : 'NORMAL'
+    );
+
+    if (
+        !in_array($planType, ['NORMAL', 'ORDER'], true)
+        || ($planType === 'ORDER' && $orderCode === '')
+        || ($planType === 'NORMAL' && $orderCode !== '')
+    ) {
+        sendJson(422, [
+            'success' => false,
+            'message' => 'Loại kế hoạch và đơn hàng không phù hợp.'
+        ]);
+    }
+
     $validDate = static function ($value): bool {
         if (!is_string($value)) {
             return false;
@@ -359,18 +374,13 @@ if (
             ]);
         }
 
-        $newlyReserved = reserveAvailableForSalesOrderItem(
+        $availableForOrder = wmsCustomerStockAvailable(
             $pdo,
-            (int) $orderLine['sales_order_item_id'],
-            (int) $orderLine['approved_warehouse_id']
+            (int)$orderLine['sales_order_item_id'],
+            (int)$orderLine['approved_warehouse_id'],
+            $productId
         );
 
-        $reservedQuery = $pdo->prepare(
-            'SELECT COALESCE(SUM(reserved_quantity - issued_quantity), 0)
-             FROM sales_order_inventory_reservations
-             WHERE sales_order_item_id = :id'
-        );
-        $reservedQuery->execute(['id' => $orderLine['sales_order_item_id']]);
         $plannedQuery = $pdo->prepare(
             "SELECT COALESCE(SUM(GREATEST(planned_quantity - completed_quantity, 0)), 0)
              FROM production_plans
@@ -383,7 +393,7 @@ if (
         ]);
         $remainingToProduce = (float) $orderLine['ordered_qty']
             - (float) $orderLine['shipped_qty']
-            - (float) $reservedQuery->fetchColumn()
+            - $availableForOrder
             - (float) $plannedQuery->fetchColumn();
         $remainingToProduce = max(0, round($remainingToProduce, 3));
         if ($remainingToProduce <= 0.0005) {
@@ -391,15 +401,14 @@ if (
             sendJson(200, [
                 'success' => true,
                 'plan_created' => false,
-                'message' => 'Đã giữ ' . number_format($newlyReserved, 3, ',', '.')
-                    . ' đơn vị hàng sẵn có cho SO; hiện không còn thiếu sản lượng nên không cần lập kế hoạch.'
+                'message' => 'Kho hiện có đủ hàng hoặc kế hoạch đang thực hiện đã đáp ứng nhu cầu.'
             ]);
         }
         if ($quantity > $remainingToProduce + 0.0005) {
             $pdo->commit();
             sendJson(422, [
                 'success' => false,
-                'message' => 'Đã giữ thêm hàng sẵn có cho SO. Số lượng tối đa còn cần sản xuất là '
+                'message' => 'Số lượng tối đa còn cần sản xuất là '
                     . number_format($remainingToProduce, 3, ',', '.') . '.',
                 'remaining_quantity' => $remainingToProduce,
             ]);

@@ -334,47 +334,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $receipt['receipt_code'],
                     $receipt['notes']
                 );
-                if ($productionOrderId !== null) {
-                    $salesItemQuery = $pdo->prepare(
-                        'SELECT id FROM sales_order_items
-                         WHERE sales_order_id = :order_id AND product_id = :product_id
-                         FOR UPDATE'
-                    );
-                    $salesItemQuery->execute([
-                        'order_id' => $productionOrderId,
-                        'product_id' => (int) $item['product_id'],
-                    ]);
-                    $salesOrderItemId = $salesItemQuery->fetchColumn();
-                    if ($salesOrderItemId === false) {
-                        throw new DomainException('Không tìm thấy dòng SO tương ứng với thành phẩm đã nhận.');
-                    }
-                    $inventoryQuery = $pdo->prepare(
-                        'SELECT id FROM inventory
-                         WHERE warehouse_id = :warehouse_id AND location_id = :location_id
-                           AND product_id = :product_id AND lot_id = :lot_id
-                         FOR UPDATE'
-                    );
-                    $inventoryQuery->execute([
-                        'warehouse_id' => (int) $receipt['warehouse_id'],
-                        'location_id' => (int) $item['location_id'],
-                        'product_id' => (int) $item['product_id'],
-                        'lot_id' => (int) $item['lot_id'],
-                    ]);
-                    $inventoryId = $inventoryQuery->fetchColumn();
-                    if ($inventoryId === false) {
-                        throw new DomainException('Không tìm thấy tồn kho vừa ghi nhận để giữ cho SO.');
-                    }
-                    $reservedQuantity = reserveAvailableForSalesOrderItem(
-                        $pdo,
-                        (int) $salesOrderItemId,
-                        (int) $receipt['warehouse_id'],
-                        (int) $inventoryId,
-                        (float) $item['quantity']
-                    );
-                    if ($reservedQuantity + 0.0005 < (float) $item['quantity']) {
-                        throw new DomainException('Không thể giữ toàn bộ thành phẩm vừa nhận cho SO; giao dịch đã bị hủy.');
-                    }
-                }
+
             }
 
             if ($isRaw) {
@@ -690,8 +650,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <?php endif; ?>
     <?php if (!$isRaw): ?>
         <div class="alert alert-info">Nhánh thành phẩm: báo cáo lô tại xưởng → QA/QC đầu ra → Quản lý kho chỉ định kho → thủ
-            kho lập phiếu nhập → Quản lý kho duyệt ghi tồn. Thành phẩm chỉ được giữ cho SO liên kết sau khi phiếu nhập được
-            duyệt.</div>
+            kho lập phiếu nhập → Quản lý kho duyệt ghi tồn. Thành phẩm được cộng vào tồn kho sau khi phiếu nhập được duyệt.</div>
         <?php if ($finishedInboundRequests !== []): ?>
             <div class="card border-0 shadow-sm mb-4">
                 <div class="card-header bg-white fw-bold">Yêu cầu nhập thành phẩm từ kế hoạch sản xuất</div>

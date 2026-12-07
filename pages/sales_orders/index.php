@@ -240,24 +240,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $reservedTotal = 0.0;
                 $shortages = [];
-                $openReservationQuery = $pdo->prepare(
-                    'SELECT COALESCE(SUM(reserved_quantity - issued_quantity), 0)
-                     FROM sales_order_inventory_reservations
-                     WHERE sales_order_item_id = :id'
-                );
+
                 foreach ($items as $item) {
-                    $reserved = reserveAvailableForSalesOrderItem($pdo, (int) $item['id'], $warehouseId);
-                    $reservedTotal += $reserved;
-                    $openReservationQuery->execute(['id' => $item['id']]);
+
+                    $available = wmsCustomerStockAvailable(
+                        $pdo,
+                        (int)$item['id'],
+                        $warehouseId,
+                        (int)$item['product_id']
+                    );
+
                     $shortage = max(
                         0,
-                        (float) $item['ordered_qty'] - (float) $item['shipped_qty']
-                            - (float) $openReservationQuery->fetchColumn()
+                        (float)$item['ordered_qty']
+                        - (float)$item['shipped_qty']
+                        - $available
                     );
+
                     if ($shortage > 0.0005) {
-                        $shortages[] = $item['sku'] . ': ' . number_format($shortage, 3, ',', '.');
+                        $shortages[] = $item['sku'] . ': '
+                            . number_format($shortage, 0, ',', '.');
                     }
                 }
+
                 $pdo->prepare(
                     "UPDATE sales_orders
                      SET status = 'APPROVED', approved_warehouse_id = :warehouse_id,
@@ -270,8 +275,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'reserved_quantity' => round($reservedTotal, 3),
                     'production_shortages' => $shortages,
                 ]);
-                $flashText = 'Đã duyệt SO và giữ ' . number_format($reservedTotal, 3, ',', '.')
-                    . ' đơn vị hàng có sẵn tại kho ' . $warehouse['code'] . '.';
+                $flashText = 'Đã duyệt SO và chỉ định kho '
+                    . $warehouse['code'] . '.';
                 if ($shortages !== []) {
                     $flashText .= ' Số lượng cần sản xuất: ' . implode('; ', $shortages)
                         . '. Hãy tạo kế hoạch sản xuất liên kết với SO này.';

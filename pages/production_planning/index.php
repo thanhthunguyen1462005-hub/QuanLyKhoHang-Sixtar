@@ -12,6 +12,8 @@ $materials = [];
 $finishedProducts = [];
 $workshops = [];
 $salesOrderLines = [];
+$lowFinishedStock = [];
+require_once __DIR__ . "/../../includes/production_demand_helpers.php";
 $dbError = null;
 
 try {
@@ -67,33 +69,9 @@ try {
       AND status = 'ACTIVE'
     ORDER BY name
 ")->fetchAll();
-    $salesOrderLines = $pdo->query(
-        "SELECT so.order_code, soi.product_id, p.sku, p.name AS product_name,
-                GREATEST(
-                    soi.ordered_qty - soi.shipped_qty
-                    - COALESCE(reserved.quantity, 0)
-                    - COALESCE(planned.quantity, 0),
-                    0
-                ) AS production_quantity
-         FROM sales_orders so
-         JOIN sales_order_items soi ON soi.sales_order_id = so.id
-         JOIN products p ON p.id = soi.product_id
-         LEFT JOIN (
-             SELECT sales_order_item_id, SUM(reserved_quantity - issued_quantity) AS quantity
-             FROM sales_order_inventory_reservations
-             GROUP BY sales_order_item_id
-         ) reserved ON reserved.sales_order_item_id = soi.id
-         LEFT JOIN (
-             SELECT order_code, product_id,
-                    SUM(GREATEST(planned_quantity - completed_quantity, 0)) AS quantity
-             FROM production_plans
-             WHERE status <> 'CANCELLED'
-             GROUP BY order_code, product_id
-         ) planned ON planned.order_code = so.order_code AND planned.product_id = soi.product_id
-         WHERE so.status = 'APPROVED'
-         HAVING production_quantity > 0
-         ORDER BY so.order_code, p.sku"
-    )->fetchAll();
+    $planningDemand = productionDemandSnapshot($pdo);
+    $salesOrderLines = $planningDemand['orders'];
+    $lowFinishedStock = $planningDemand['low_stock'];
 
 } catch (Throwable $e) {
     error_log($e->getMessage());
@@ -109,18 +87,142 @@ include __DIR__ . '/../../includes/navbar.php';
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 bg-white border rounded-3 p-3 mb-4">
     <div>
       <h4 class="fw-bold mb-1"><i class="fa-solid fa-calendar-days text-primary me-2"></i>Lập kế hoạch sản xuất</h4>
-      <div class="text-muted small">Kế hoạch có thể gắn với một dòng thành phẩm còn thiếu của đơn bán.</div>
+      <div class="text-muted small">Sản xuất thông thường và sản xuất theo đơn hàng.</div>
     </div>
     <?php if (hasRole(ROLE_PLANNING)): ?>
-        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#planModal">
-            <i class="fa-solid fa-plus me-1"></i>Tạo kế hoạch
-        </button>
+        <div class="d-flex flex-wrap gap-2">
+    <button type="button" class="btn btn-primary"
+        data-bs-toggle="modal" data-bs-target="#planModal"
+        data-plan-type="NORMAL">
+        <i class="fa-solid fa-plus me-1"></i>Sản xuất thông thường
+    </button>
+    <button type="button" class="btn btn-warning"
+        data-bs-toggle="modal" data-bs-target="#planModal"
+        data-plan-type="ORDER">
+        <i class="fa-solid fa-clipboard-list me-1"></i>Sản xuất theo đơn hàng
+    </button>
+</div>
     <?php endif; ?>
   </div>
   <div class="alert alert-info small">
-    Khi liên kết SO, thành phẩm đạt QA/QC và nhập kho sẽ được giữ cho đúng đơn hàng.
+    Thành phẩm đạt QA/QC và nhập kho được cập nhật vào tồn kho.
 </div>
   <div id="planSuccess" class="alert alert-success d-none" role="status"></div>
+
+<div id="productionDemand" class="card shadow-sm border-0 mb-4">
+    <div class="card-header bg-white fw-bold">
+        Đơn hàng cần sản xuất bổ sung
+        <span class="badge bg-warning text-dark">
+            <?= count($salesOrderLines) ?>
+        </span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Đơn hàng</th>
+                    <th>Kho được duyệt</th>
+                    <th>Thành phẩm</th>
+                    <th>Ngày giao</th>
+                    <th>Khách đặt</th>
+                    <th>Đã giao</th>
+                    <th>Kho đáp ứng</th>
+                    <th>Đã lên kế hoạch</th>
+                    <th>Cần sản xuất</th>
+                </tr>
+            </thead>
+            <tbody>
+            <?php foreach ($salesOrderLines as $line): ?>
+                <tr>
+                    <td><?= wmsEsc($line['order_code']) ?></td>
+                    <td><?= wmsEsc($line['warehouse_code']) ?></td>
+                    <td>
+                        <strong><?= wmsEsc($line['sku']) ?></strong>
+                        <div class="small">
+                            <?= wmsEsc($line['product_name']) ?>
+                        </div>
+                    </td>
+                    <td><?= wmsEsc($line['delivery_date'] ?? '—') ?></td>
+                    <td><?= number_format($line['ordered_qty']) ?></td>
+                    <td><?= number_format($line['shipped_qty']) ?></td>
+                    <td><?= number_format($line['stock_covered']) ?></td>
+                    <td><?= number_format($line['planned_qty']) ?></td>
+                    <td class="text-danger fw-bold">
+                        <?= number_format($line['production_quantity']) ?>
+                        thùng
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+
+            <?php if (!$salesOrderLines): ?>
+                <tr>
+                    <td colspan="9" class="text-center text-muted">
+                        Không có đơn hàng cần lập thêm kế hoạch sản xuất.
+                    </td>
+                </tr>
+            <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div id="replenishmentDemand" class="card shadow-sm border-0 mb-4">
+    <div class="card-header bg-white fw-bold">
+        Cảnh báo bổ sung tồn kho thành phẩm
+        <span class="badge bg-danger">
+            <?= count($lowFinishedStock) ?>
+        </span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Thành phẩm</th>
+                    <th>Tồn đạt QC, còn hạn</th>
+                    <th>Min</th>
+                    <th>Max</th>
+                    <th>Đã lên KH thông thường</th>
+                    <th>Đề xuất bổ sung tới Min</th>
+                </tr>
+            </thead>
+            <tbody>
+            <?php foreach ($lowFinishedStock as $item): ?>
+                <tr>
+                    <td>
+                        <strong><?= wmsEsc($item['sku']) ?></strong>
+                        <div class="small">
+                            <?= wmsEsc($item['product_name']) ?>
+                        </div>
+                    </td>
+                    <td class="text-danger fw-bold">
+                        <?= number_format($item['stock_quantity']) ?>
+                    </td>
+                    <td><?= number_format($item['min_stock']) ?></td>
+                    <td><?= number_format($item['max_stock']) ?></td>
+                    <td><?= number_format($item['planned_quantity']) ?></td>
+                    <td class="fw-bold">
+                        <?= number_format($item['replenish_quantity']) ?>
+                        <?= wmsEsc($item['unit']) ?>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+
+            <?php if (!$lowFinishedStock): ?>
+                <tr>
+                    <td colspan="6" class="text-center text-success">
+                        Không có thành phẩm dưới định mức Min.
+                    </td>
+                </tr>
+            <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+    <div class="card-footer small text-muted">
+        Tồn được tính trên toàn bộ 5 kho thành phẩm.
+        Kế hoạch bổ sung tồn kho không cần gắn với đơn hàng.
+    </div>
+</div>
+
   
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-header bg-white fw-semibold">
@@ -176,7 +278,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="card-header bg-white fw-semibold">Danh sách kế hoạch sản xuất</div>
     <div class="table-responsive">
       <table class="table table-hover align-middle mb-0">
-        <thead class="table-light"><tr><th>Mã kế hoạch</th><th>Đơn bán</th><th>Sản phẩm</th><th>Phân xưởng</th><th>Số lượng</th><th>Ngày bắt đầu</th><th>Ngày kết thúc</th><th>Trạng thái</th><th></th></tr></thead>
+        <thead class="table-light"><tr><th>Mã kế hoạch</th><th>Loại kế hoạch / Đơn hàng</th><th>Sản phẩm</th><th>Phân xưởng</th><th>Số lượng</th><th>Ngày bắt đầu</th><th>Ngày kết thúc</th><th>Trạng thái</th><th></th></tr></thead>
         <tbody id="plansBody"></tbody>
       </table>
     </div>
@@ -188,9 +290,18 @@ include __DIR__ . '/../../includes/navbar.php';
     <form id="planForm">
     <?= csrfField() ?>
       <div class="modal-body"><div class="row g-3">
-        <div class="col-12"><label class="form-label" for="orderLine">Đơn hàng bán (không bắt buộc)</label>
+        <div class="col-12">
+    <label for="planType" class="form-label">Loại kế hoạch</label>
+    <select id="planType" class="form-select">
+        <option value="NORMAL">Sản xuất thông thường</option>
+        <option value="ORDER">Sản xuất theo đơn hàng</option>
+    </select>
+</div>
+
+<div class="col-12 d-none" id="wmsOrderLineWrap">
+    <label class="form-label" for="orderLine">Đơn hàng cần sản xuất *</label>
           <select class="form-select" id="orderLine">
-            <option value="">-- Kế hoạch sản xuất thông thường --</option>
+            <option value="">-- Chọn đơn hàng còn thiếu thành phẩm --</option>
             <?php foreach ($salesOrderLines as $line): ?>
               <option value="<?= wmsEsc($line['order_code'] . '|' . (int) $line['product_id']) ?>"
                       data-product-id="<?= (int) $line['product_id'] ?>"
@@ -275,6 +386,15 @@ include __DIR__ . '/../../includes/navbar.php';
     'use strict';
 
     const $ = id => document.getElementById(id);
+
+    const wmsPlanningMessage =
+        sessionStorage.getItem('wmsPlanningMessage');
+
+    if (wmsPlanningMessage) {
+        $('planSuccess').textContent = wmsPlanningMessage;
+        $('planSuccess').classList.remove('d-none');
+        sessionStorage.removeItem('wmsPlanningMessage');
+    }
 
     const escapeHtml = value =>
         String(value ?? '').replace(/[&<>"']/g, ch => ({
@@ -432,7 +552,33 @@ async function loadBom() {
 
 $('product').addEventListener('change', loadBom);
 $('quantity').addEventListener('input', renderBom);
-$('planModal').addEventListener('show.bs.modal', () => {
+function syncWmsPlanType() {
+    const byOrder = $('planType').value === 'ORDER';
+
+    $('wmsOrderLineWrap').classList.toggle('d-none', !byOrder);
+    $('orderLine').required = byOrder;
+    $('orderLine').disabled = !byOrder;
+
+    if (!byOrder) {
+        $('orderLine').value = '';
+        $('product').disabled = false;
+        $('quantity').max = '1000000';
+    }
+}
+
+$('planType').addEventListener('change', syncWmsPlanType);
+
+$('planModal').addEventListener('show.bs.modal', event => {
+
+    $('planForm').reset();
+
+    $('product').disabled = false;
+    $('quantity').max = '1000000';
+
+    $('planType').value =
+        event.relatedTarget?.dataset.planType || 'NORMAL';
+
+    syncWmsPlanType();
     loadBom();
 });
     let plans = [];
@@ -452,7 +598,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
             ? plans.map(p => `
                 <tr>
                     <td>${escapeHtml(p.plan_code)}</td>
-                    <td>${escapeHtml(p.order_code || '—')}</td>
+                    <td>${escapeHtml(p.order_code || 'Sản xuất thông thường')}</td>
                     <td>${escapeHtml(p.product_name)}</td>
                     <td>${escapeHtml(p.workshop_name || 'Chưa chỉ định')}</td>
                     <td>${formatNumber(p.quantity)}</td>
@@ -519,6 +665,13 @@ $('planModal').addEventListener('show.bs.modal', () => {
             ? $('orderLine').value.split('|', 2)[0]
             : '';
         const maxOrderQuantity = Number(orderLine.dataset.maxQuantity || 0);
+        const planType = $('planType').value;
+
+        if (planType === 'ORDER' && !orderCode) {
+            $('formError').textContent =
+                'Vui lòng chọn đơn hàng còn thiếu thành phẩm.';
+            return;
+        }
 
         if (
             !Number.isSafeInteger(productId) ||
@@ -551,6 +704,7 @@ $('planModal').addEventListener('show.bs.modal', () => {
         formData.append('end_date', end);
         formData.append('note', $('note').value.trim());
         formData.append('order_code', orderCode);
+        formData.append('plan_type', planType);
 
         formData.append(
             'csrf_token',
@@ -581,40 +735,14 @@ $('planModal').addEventListener('show.bs.modal', () => {
                 throw new Error(result.message || 'Không thể lưu kế hoạch.');
             }
 
-            await loadPlans();
+            sessionStorage.setItem(
+                'wmsPlanningMessage',
+                result.message
+            );
+            window.location.reload();
+            return;
 
-        $('planSuccess').textContent = result.message;
-        $('planSuccess').classList.remove('d-none');
-
-            if (result.plan_created === false) {
-                const selectedOrderOption = $('orderLine').selectedOptions[0];
-                if (selectedOrderOption && $('orderLine').value) {
-                    selectedOrderOption.remove();
-                }
-                $('planForm').reset();
-                $('product').disabled = false;
-                $('quantity').max = '1000000';
-                bomMaterials = [];
-                bomLoadedProductId = null;
-                bomRequestId++;
-                $('planSuccess').textContent = result.message;
-                $('planSuccess').classList.remove('d-none');
-                bootstrap.Modal.getOrCreateInstance($('planModal')).hide();
-                return;
-            }
-
-                $('planForm').reset();
-                $('product').disabled = false;
-                $('quantity').max = '1000000';
-                bomMaterials = [];
-                bomLoadedProductId = null;
-                bomRequestId++;
-
-                bootstrap.Modal
-                .getOrCreateInstance($('planModal'))
-                .hide();
-
-        } catch (error) {
+} catch (error) {
             $('formError').textContent = error.message;
         } finally {
             submitButton.disabled = false;
