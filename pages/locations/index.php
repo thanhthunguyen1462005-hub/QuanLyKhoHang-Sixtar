@@ -261,7 +261,7 @@ if ($pdo !== null) {
     $stmt->execute($params);
     $locations = $stmt->fetchAll();
 
-    $stockSql = 'SELECT i.id AS inventory_id, i.warehouse_id, i.location_id, (i.quantity - i.reserved_quantity) AS available_qty,
+    $stockSql = 'SELECT i.id AS inventory_id, i.warehouse_id, i.location_id, i.quantity AS stock_quantity, (i.quantity - i.reserved_quantity) AS available_qty,
                         w.code AS warehouse_code, wl.location_code, p.sku, p.name AS product_name, p.unit, l.lot_number
                  FROM inventory i
                  INNER JOIN warehouses w ON w.id = i.warehouse_id
@@ -392,7 +392,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <tr>
                                 <th>Vị trí</th>
                                 <th>SKU &amp; Lô</th>
-                                <th class="text-end">Khả dụng</th>
+                                <th class="text-end">Tồn tại vị trí</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -406,7 +406,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                         <div class="small fw-semibold"><?= wmsEsc($item['product_name']) ?></div>
                                         <span class="badge bg-secondary"><?= wmsEsc($item['lot_number']) ?></span>
                                     </td>
-                                    <td class="text-end fw-bold"><?= number_format((int) $item['available_qty']) ?> <?= wmsEsc($item['unit']) ?></td>
+                                    <td class="text-end fw-bold"><?= number_format((int) $item['stock_quantity']) ?> <?= wmsEsc($item['unit']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <?php if ($stockItems === []): ?>

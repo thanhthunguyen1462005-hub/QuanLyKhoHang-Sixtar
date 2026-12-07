@@ -40,7 +40,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $productIds = is_array($_POST['product_id'] ?? null) ? $_POST['product_id'] : [];
             $quantities = is_array($_POST['quantity'] ?? null) ? $_POST['quantity'] : [];
             if ($customerId === false || !$isValidDate($orderDate)
-                || ($deliveryDate !== '' && !$isValidDate($deliveryDate))
+                || (!$isValidDate($deliveryDate) || $deliveryDate < $orderDate)
                 || mb_strlen($notes, 'UTF-8') > 2000) {
                 throw new DomainException('Thông tin chung của SO không hợp lệ.');
             }
@@ -106,7 +106,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'customer_id' => $customerId,
                 'created_by' => $userId,
                 'order_date' => $orderDate,
-                'delivery_date' => $deliveryDate !== '' ? $deliveryDate : null,
+                'delivery_date' => $deliveryDate,
                 'total' => round($total, 2),
                 'notes' => $notes !== '' ? $notes : null,
             ]);
@@ -128,6 +128,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->commit();
             $flashType = 'success';
             $flashText = 'Đã tạo SO ' . $code . '. Tồn kho chưa thay đổi.';
+        } elseif ($action === 'set_delivery_date') {
+
+            if (!$canManage) {
+                throw new DomainException('Bạn không có quyền bổ sung ngày giao.');
+            }
+
+            $orderId = filter_var(
+                $_POST['order_id'] ?? null,
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1]]
+            );
+
+            $deliveryDate = is_string($_POST['delivery_date'] ?? null)
+                ? $_POST['delivery_date']
+                : '';
+
+            if ($orderId === false || !$isValidDate($deliveryDate)) {
+                throw new DomainException('Ngày giao không hợp lệ.');
+            }
+
+            $query = $pdo->prepare("
+                SELECT id, order_date, delivery_date, status
+                FROM sales_orders
+                WHERE id = ?
+                FOR UPDATE
+            ");
+
+            $query->execute([$orderId]);
+            $order = $query->fetch(PDO::FETCH_ASSOC);
+
+            if (
+                !$order
+                || !in_array($order['status'], ['PENDING', 'APPROVED'], true)
+                || !empty($order['delivery_date'])
+                || $deliveryDate < $order['order_date']
+            ) {
+                throw new DomainException('Không thể bổ sung ngày giao cho đơn này.');
+            }
+
+            $query = $pdo->prepare("
+                UPDATE sales_orders
+                SET delivery_date = ?
+                WHERE id = ?
+                  AND delivery_date IS NULL
+            ");
+
+            $query->execute([$deliveryDate, $orderId]);
+
+            logAudit(
+                $pdo,
+                'UPDATE',
+                'SALES_ORDER',
+                (string)$orderId,
+                ['delivery_date' => $deliveryDate]
+            );
+
+            $pdo->commit();
+
+            $flashType = 'success';
+            $flashText = 'Đã bổ sung ngày giao hàng.';
+
         } elseif (in_array($action, ['approve', 'reject'], true)) {
             if (!$canManage) {
                 throw new DomainException('Chỉ Quản lý kho hoặc Ban Giám đốc được duyệt/từ chối SO.');
@@ -310,6 +371,47 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td><?= wmsEsc($order['creator']) ?></td>
                     <td><span class="badge text-bg-<?= $order['status'] === 'SHIPPED' ? 'success' : ($order['status'] === 'PENDING' ? 'warning' : 'secondary') ?>"><?= wmsEsc($order['status']) ?></span></td>
                     <td class="text-nowrap">
+
+                        <?php if (
+                            $canManage
+                            && empty($order['delivery_date'])
+                            && in_array($order['status'], ['PENDING', 'APPROVED'], true)
+                        ): ?>
+
+                            <form method="post" class="mb-2">
+
+                                <?= csrfField() ?>
+
+                                <input type="hidden"
+                                    name="action"
+                                    value="set_delivery_date">
+
+                                <input type="hidden"
+                                    name="order_id"
+                                    value="<?= (int)$order['id'] ?>">
+
+                                <label class="small text-danger">
+                                    Bổ sung ngày giao
+                                </label>
+
+                                <div class="input-group input-group-sm">
+
+                                    <input type="date"
+                                        class="form-control"
+                                        name="delivery_date"
+                                        min="<?= wmsEsc($order['order_date']) ?>"
+                                        required>
+
+                                    <button class="btn btn-outline-primary">
+                                        Lưu
+                                    </button>
+
+                                </div>
+
+                            </form>
+
+                        <?php endif; ?>
+
                         <?php if ($canManage && $order['status'] === 'PENDING'): ?>
                             <form method="post" class="d-flex gap-1 align-items-center mb-1">
                                 <?= csrfField() ?><input type="hidden" name="order_id" value="<?= (int) $order['id'] ?>">
@@ -336,7 +438,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="row g-3 mb-3">
                     <div class="col-md-4"><label class="form-label">Khách hàng</label><select class="form-select" name="customer_id" required><option value="">Chọn khách hàng</option><?php foreach ($customers as $customer): ?><option value="<?= (int) $customer['id'] ?>"><?= wmsEsc($customer['code'] . ' · ' . $customer['name']) ?></option><?php endforeach; ?></select></div>
                     <div class="col-md-4"><label class="form-label">Ngày đặt</label><input class="form-control" type="date" name="order_date" value="<?= wmsEsc(date('Y-m-d')) ?>" required></div>
-                    <div class="col-md-4"><label class="form-label">Ngày giao</label><input class="form-control" type="date" name="delivery_date"></div>
+                    <div class="col-md-4"><label class="form-label">Ngày giao</label><input class="form-control" type="date" name="delivery_date" required></div>
                     <?php for ($i = 0; $i < 5; $i++): ?>
                         <div class="col-lg-8"><label class="form-label">Thành phẩm <?= $i + 1 ?><?= $i === 0 ? ' *' : '' ?></label><select class="form-select" name="product_id[]" <?= $i === 0 ? 'required' : '' ?>><option value="">—</option><?php foreach ($products as $product): ?><option value="<?= (int) $product['id'] ?>"><?= wmsEsc($product['sku'] . ' · ' . $product['name'] . ' · ' . formatCurrency($product['sale_price'])) ?></option><?php endforeach; ?></select></div>
                         <div class="col-lg-4"><label class="form-label">Số lượng (đơn vị <?= $i + 1 ?>)</label><input class="form-control" type="number" min="1" step="1" name="quantity[]"></div>

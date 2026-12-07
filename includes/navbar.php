@@ -1,6 +1,58 @@
 <?php
 $currentUser = currentUser();
 $alertStats = getAlertSummary(Database::getConnection());
+$finishedOrderAlerts = [];
+
+if (
+    $currentUser
+    && $currentUser['role'] === ROLE_STAFF
+    && ($currentUser['warehouse_type'] ?? '') === 'FINISHED_GOODS'
+    && canAccessPage('issues_finished')
+) {
+    try {
+        $alertPdo = Database::getConnection();
+
+        if ($alertPdo instanceof PDO) {
+
+            $alertQuery = $alertPdo->prepare("
+                SELECT so.order_code,
+                       so.delivery_date,
+                       c.name AS customer_name,
+                       w.code AS warehouse_code
+                FROM sales_orders so
+                JOIN warehouses w
+                    ON w.id = so.approved_warehouse_id
+                JOIN customers c
+                    ON c.id = so.customer_id
+                WHERE so.status = 'APPROVED'
+                  AND so.approved_warehouse_id = ?
+                  AND w.type = 'FINISHED_GOODS'
+                  AND w.status = 'ACTIVE'
+                  AND w.is_audit_locked = 0
+                  AND EXISTS (
+                      SELECT 1
+                      FROM sales_order_items soi
+                      WHERE soi.sales_order_id = so.id
+                        AND soi.ordered_qty > soi.shipped_qty
+                  )
+                ORDER BY so.delivery_date IS NULL,
+                         so.delivery_date, so.id
+            ");
+
+            $alertQuery->execute([
+                (int)$currentUser['warehouse_id']
+            ]);
+
+            $finishedOrderAlerts =
+                $alertQuery->fetchAll(PDO::FETCH_ASSOC);
+        }
+
+    } catch (Throwable $e) {
+        error_log('Finished order alerts: ' . $e->getMessage());
+    }
+}
+
+$alertStats['total'] += count($finishedOrderAlerts);
 ?>
 <div class="app-main">
 <header class="app-header">
@@ -32,6 +84,48 @@ $alertStats = getAlertSummary(Database::getConnection());
                         <span class="badge bg-danger"><?= (int) $alertStats['total'] ?></span>
                     </div>
                     <div class="list-group list-group-flush">
+
+                        <?php if ($finishedOrderAlerts !== []): ?>
+
+                            <div class="list-group-item bg-warning-subtle fw-bold small">
+                                Đơn hàng cần xuất
+                                <span class="badge bg-danger">
+                                    <?= count($finishedOrderAlerts) ?>
+                                </span>
+                            </div>
+
+                            <?php foreach (array_slice($finishedOrderAlerts, 0, 5) as $orderAlert): ?>
+
+                                <a href="<?= BASE_URL ?>/pages/issues/?type=finished&amp;reference=<?= rawurlencode($orderAlert['order_code']) ?>"
+                                    class="list-group-item list-group-item-action small">
+
+                                    <div class="fw-bold text-primary">
+                                        <i class="fa-solid fa-truck me-1"></i>
+                                        <?= wmsEsc($orderAlert['order_code']) ?>
+                                    </div>
+
+                                    <div><?= wmsEsc($orderAlert['customer_name']) ?></div>
+
+                                    <div class="text-muted">
+                                        <?= wmsEsc($orderAlert['warehouse_code']) ?>
+                                        - Đã duyệt, chưa giao đủ
+                                    </div>
+
+                                    <div class="text-muted">
+                                        Ngày giao:
+                                        <?= wmsEsc($orderAlert['delivery_date'] ?? 'Chưa xác định') ?>
+                                    </div>
+
+                                </a>
+
+                            <?php endforeach; ?>
+
+                            <a href="<?= BASE_URL ?>/pages/issues/?type=finished"
+                                class="list-group-item list-group-item-action text-primary small">
+                                Xem tất cả đơn hàng cần xử lý
+                            </a>
+
+                        <?php endif; ?>
                         <a href="<?= BASE_URL ?>/pages/inventory/?alert=LOW" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center small py-2">
                             <span><i class="fa-solid fa-arrow-trend-down text-danger me-2"></i>SKU dưới định mức Min</span>
                             <span class="badge bg-danger"><?= (int) $alertStats['low_stock'] ?></span>

@@ -8,7 +8,7 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 requirePageAccess('inventory');
 
-$stockWarehouseType = stockLookupWarehouseType();
+$stockWarehouseType = hasRole(ROLE_STAFF) ? null : stockLookupWarehouseType();
 
 $inventoryRows = [];
 $warehouses = [];
@@ -89,46 +89,29 @@ if ($pdo === null) {
     try {
         $staffWarehouse = staffWarehouseId();
 
-        if ($staffWarehouse !== null) {
+        // WMS_GLOBAL_STOCK_LOOKUP
+        // Nhan vien duoc tra cuu toan bo 11 kho.
+
+        if ($stockWarehouseType !== null) {
+
             $warehouseQuery = $pdo->prepare(
-                'SELECT code, name FROM warehouses WHERE id = ?'
+                'SELECT code, name
+                 FROM warehouses
+                 WHERE type = ?
+                 ORDER BY code'
             );
-            $warehouseQuery->execute([$staffWarehouse]);
+
+            $warehouseQuery->execute([$stockWarehouseType]);
             $warehouses = $warehouseQuery->fetchAll();
 
-            if (empty($warehouses)) {
-                throw new DomainException(
-                    'Không tìm thấy kho được phân công.'
-                );
-            }
-
-            $selectedWarehouse = $warehouses[0]['code'];
         } else {
-            if ($stockWarehouseType !== null) {
 
-                $warehouseQuery = $pdo->prepare(
-                    'SELECT code, name
-                     FROM warehouses
-                     WHERE type = ?
-                     ORDER BY code'
-                );
-
-                $warehouseQuery->execute([
-                    $stockWarehouseType
-                ]);
-
-                $warehouses = $warehouseQuery->fetchAll();
-
-            } else {
-
-                $warehouses = $pdo->query(
-                    'SELECT code, name
-                     FROM warehouses
-                     ORDER BY code'
-                )->fetchAll();
-            }
+            $warehouses = $pdo->query(
+                'SELECT code, name
+                 FROM warehouses
+                 ORDER BY code'
+            )->fetchAll();
         }
-
         $warehouseCodes = array_column($warehouses, 'code');
 
         if (
@@ -138,9 +121,7 @@ if ($pdo === null) {
             $filterError = 'Kho được chọn không tồn tại.';
         }
 
-        $scopeSql = $staffWarehouse !== null
-            ? ' AND available_inventory.warehouse_id = :scope_total'
-            : '';
+        $scopeSql = '';
 
         if ($stockWarehouseType === 'RAW_MATERIAL') {
 
@@ -200,11 +181,7 @@ if ($pdo === null) {
                 $stockWarehouseType;
         }
 
-        if ($staffWarehouse !== null) {
-            $conditions[] = 'i.warehouse_id = :scope_inventory';
-            $parameters['scope_inventory'] = $staffWarehouse;
-            $parameters['scope_total'] = $staffWarehouse;
-        }
+
 
         if ($selectedWarehouse !== '') {
             $conditions[] = 'w.code = :warehouse';
@@ -263,7 +240,7 @@ if ($pdo === null) {
         $whereSql = $conditions === [] ? '' : ' WHERE ' . implode(' AND ', $conditions);
         $selectSql = '
             SELECT p.type, p.sku, p.barcode, p.name, c.name AS category,
-                   w.code AS warehouse_code, w.name AS warehouse_name, w.type AS warehouse_type,
+                   w.id AS warehouse_id, w.code AS warehouse_code, w.name AS warehouse_name, w.type AS warehouse_type,
                    wl.location_code, l.lot_number, l.mfg_date, l.expiry_date, l.qc_status,
                    s.name AS supplier_name, i.quantity, i.reserved_quantity,
                    p.min_stock, p.max_stock, p.unit, w.is_audit_locked,
@@ -432,9 +409,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="col-md-3">
                     <label for="warehouseFilter" class="form-label small fw-bold">Kho lưu trữ (FR-02)</label>
                     <select class="form-select form-select-sm" id="warehouseFilter" name="warehouse">
-                        <?php if (!hasRole(ROLE_STAFF)): ?>
-                            <option value="">-- Tất cả kho --</option>
-                        <?php endif; ?>
+                        <option value="">-- Tất cả kho --</option>
                         <?php foreach ($warehouses as $w): ?>
                             <option value="<?= htmlspecialchars($w['code'], ENT_QUOTES, 'UTF-8') ?>"
                                 <?= $selectedWarehouse === $w['code'] ? 'selected' : '' ?>>
@@ -645,7 +620,13 @@ Khả dụng lô: <?= number_format((float) $item['lot_available_quantity'], 0, 
                             <td class="text-end">
                                 <div class="btn-group btn-group-sm">
                                     <?php $issuePage = $productType === 'FINISHED' ? 'issues_finished' : 'issues_raw'; ?>
-                                    <?php if (canAccessPage($issuePage)): ?>
+                                    <?php if (
+            canAccessPage($issuePage)
+            && (
+                $staffWarehouse === null
+                || $staffWarehouse === (int)$item["warehouse_id"]
+            )
+        ): ?>
                                         <a href="<?= BASE_URL ?>/pages/issues/?type=<?= $productType === 'FINISHED' ? 'finished' : 'raw' ?>&auto_lot=<?= rawurlencode($item['lot_number']) ?>"
                                             class="btn btn-light border" title="Xuất kho">
                                             <i class="fa-solid fa-share-from-square text-warning"></i>

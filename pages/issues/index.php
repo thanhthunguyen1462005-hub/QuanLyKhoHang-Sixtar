@@ -182,11 +182,46 @@ function finishedIssueChoices(PDO $pdo, int $orderId, int $warehouseId): array
             i.location_id,
             l.lot_number,
             l.expiry_date,
+            l.created_at AS lot_recorded_at,
+
+            CASE
+                WHEN l.lot_number = 'LOT-CC-2026-108'
+                 AND p.sku = 'TP-COCA-500'
+                 AND w.code = 'KTP-01'
+                 AND wl.location_code = 'KTP01-B-R05-S01-B01'
+                THEN (
+                    SELECT MIN(al.created_at)
+                    FROM audit_logs al
+                    WHERE al.action = 'INITIALIZE'
+                      AND al.module = 'SYSTEM'
+                      AND al.record_id = '0'
+                      AND ABS(
+                          TIMESTAMPDIFF(
+                              SECOND,
+                              l.created_at,
+                              al.created_at
+                          )
+                      ) <= 60
+                )
+                ELSE NULL
+            END AS opening_recorded_at,
+            (
+                SELECT MIN(sr.receipt_date)
+                FROM stock_receipt_items sri
+                JOIN stock_receipts sr
+                    ON sr.id = sri.stock_receipt_id
+                WHERE sr.warehouse_id = i.warehouse_id
+                  AND sri.location_id = i.location_id
+                  AND sri.product_id = i.product_id
+                  AND sri.lot_id = i.lot_id
+                  AND sr.status = 'RECEIVED'
+                  AND sr.receipt_date IS NOT NULL
+            ) AS receipt_recorded_at,
             wl.location_code,
             i.quantity AS stock_quantity,
             " . wmsFifoDateSql() . " AS fifo_date,
             FLOOR(GREATEST(0, LEAST(
-                soi.ordered_qty - soi.shipped_qty,
+                i.quantity,
                 i.quantity - i.reserved_quantity
                 + COALESCE(r.reserved_quantity - r.issued_quantity, 0)
             ))) AS available
@@ -217,7 +252,7 @@ function finishedIssueChoices(PDO $pdo, int $orderId, int $warehouseId): array
           AND w.is_audit_locked = 0
         HAVING available > 0
         ORDER BY p.sku, l.expiry_date,
-            (fifo_date IS NULL), fifo_date, i.id
+            (COALESCE(fifo_date, opening_recorded_at) IS NULL), COALESCE(fifo_date, opening_recorded_at), i.id
     ");
 
     $q->execute([$warehouseId, $orderId]);
@@ -266,6 +301,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $userId = (int) currentUser()['id'];
 
+        $autoFinishedIssueId = null;
         $pdo->beginTransaction();
 
         if ($action === 'create') {
@@ -901,7 +937,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ? 'Xuất theo điều phối của Quản lý kho tại '
                     . $warehouse['code']
                     . ' - Nhân viên lựa chọn lô và vị trí theo FEFO/FIFO.'
-                    : 'Nhân viên chọn lô và vị trí, chờ bàn giao.'
+                    : 'Nhân viên chọn lô và vị trí xuất thành phẩm.'
             ]);
 
                         $issueId = (int) $pdo->lastInsertId();
@@ -1044,19 +1080,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ]
             );
 
-            $pdo->commit();
+            if (!$isRaw) {
 
-            $flashType = 'success';
+                // Hoan tat xuat thanh pham ngay khi lap phieu.
+                // Khong commit rieng, tranh lap phieu ma chua tru ton.
+                $autoFinishedIssueId = $issueId;
+                $action = 'handover';
 
-            $flashText = 'Đã lập phiếu '
-                . $issueCode
-                . ' tại kho '
-                . $warehouse['code']
-                . ($isRaw
-                    ? ' thành công. Hãy kiểm đếm từng vị trí và nhập số lượng thực xuất trước khi bàn giao.'
-                    : ' thành công. Chờ kiểm đếm và xác nhận bàn giao.');
+            } else {
 
-        } elseif (in_array($action, ['approve', 'reject', 'handover'], true)) {
+                $pdo->commit();
+
+                $flashType = 'success';
+
+                $flashText = 'Đã lập phiếu '
+                    . $issueCode
+                    . ' tại kho '
+                    . $warehouse['code']
+                    . ' thành công. Hãy kiểm đếm và bàn giao.';
+
+            }
+        }
+
+        if (in_array($action, ['approve', 'reject', 'handover'], true)) {
 
             if ($action === 'handover') {
 
@@ -1072,7 +1118,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
             }
 
-            $issueId = filter_var(
+            $issueId = $autoFinishedIssueId ?? filter_var(
                 $_POST['issue_id'] ?? null,
                 FILTER_VALIDATE_INT,
                 ['options' => ['min_range' => 1]]
@@ -1293,6 +1339,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($action === 'handover') {
 
                     $actualInput = $_POST['actual_qty'] ?? null;
+
+                    if ($autoFinishedIssueId !== null) {
+
+                        $actualInput = [];
+
+                        foreach ($items as $savedItem) {
+
+                            $qty = (float)$savedItem['requested_quantity'];
+
+                            if (
+                                $qty <= 0
+                                || !is_finite($qty)
+                                || floor($qty) !== $qty
+                            ) {
+                                throw new DomainException(
+                                    'Số lượng xuất không hợp lệ.'
+                                );
+                            }
+
+                            $actualInput[(int)$savedItem['id']] =
+                                (string)(int)$qty;
+                        }
+                    }
+
+                    if ($isFinishedIssue) {
+                        $actualInput = [];
+
+                        foreach ($items as $savedItem) {
+                            $actualInput[(int)$savedItem['id']] =
+                                (string)(int)$savedItem['requested_quantity'];
+                        }
+                    }
 
                     if (
                         !is_array($actualInput)
@@ -2306,7 +2384,17 @@ $actual = (float) $input;
                     : 'Đã từ chối phiếu xuất.'
                 );
 
-        } else {
+            if ($autoFinishedIssueId !== null) {
+
+                $flashType = 'success';
+
+                $flashText =
+                    'Đã lập phiếu xuất '
+                    . $issue['issue_code']
+                    . ', cập nhật tồn kho và số lượng đã giao thành công.';
+            }
+
+        } elseif ($action !== 'create') {
 
             throw new DomainException(
                 'Thao tác không được hỗ trợ.'
@@ -2358,6 +2446,8 @@ $actual = (float) $input;
 
 // Danh sách chứng từ đủ điều kiện lập phiếu xuất.
 $eligibleDocuments = [];
+$finishedOrderLines = [];
+$finishedPendingByOrder = [];
 $finishedChoicesByOrder = [];
 $issues = [];
 $issueItemsById = [];
@@ -2425,6 +2515,9 @@ if ($pdo !== null) {
         } else {
             $salesQuery = $pdo->prepare(
                 "SELECT so.id, so.order_code AS code,
+                        so.delivery_date,
+                        (SELECT c.name FROM customers c
+                         WHERE c.id = so.customer_id) AS customer_name,
                         so.approved_warehouse_id AS warehouse_id,
                         w.code AS warehouse_code,
                         so.created_at,
@@ -2458,7 +2551,25 @@ if ($pdo !== null) {
 
             foreach ($eligibleDocuments as $document) {
 
-                if (finishedIssuePending($pdo, $document['code'])) {
+                $orderLinesQuery = $pdo->prepare("
+                    SELECT soi.product_id, p.sku, p.name, p.unit,
+                           soi.ordered_qty, soi.shipped_qty,
+                           GREATEST(0, soi.ordered_qty - soi.shipped_qty) AS remaining
+                    FROM sales_order_items soi
+                    JOIN products p ON p.id = soi.product_id
+                    WHERE soi.sales_order_id = ?
+                    ORDER BY p.sku
+                ");
+
+                $orderLinesQuery->execute([$document['id']]);
+
+                $finishedOrderLines[$document['code']] =
+                    $orderLinesQuery->fetchAll(PDO::FETCH_ASSOC);
+
+                $finishedPendingByOrder[$document['code']] =
+                    finishedIssuePending($pdo, $document['code']);
+
+                if ($finishedPendingByOrder[$document['code']]) {
                     continue;
                 }
 
@@ -2685,10 +2796,10 @@ include __DIR__ . '/../../includes/navbar.php';
 
         <?php else: ?>
 
-            Chứng từ được duyệt
-            → Lập phiếu xuất chờ duyệt
-            → Quản lý kho duyệt
-            → Cập nhật tồn kho và sổ biến động.
+            Đơn hàng được Quản lý kho duyệt và chỉ định kho
+            → Nhân viên kho lập phiếu xuất
+            → Kiểm đếm và xác nhận bàn giao
+            → Cập nhật tồn kho và tiến độ giao hàng.
 
         <?php endif; ?>
 
@@ -2782,7 +2893,61 @@ include __DIR__ . '/../../includes/navbar.php';
 
 <?php if (!$isRaw): ?>
 
-        <?php if ($eligibleDocuments === []): ?>
+        <?php if (hasRole(ROLE_STAFF) && $eligibleDocuments !== []): ?>
+
+        <div id="finishedOrdersPanel" class="card border-warning mb-4">
+            <div class="card-header bg-warning-subtle fw-bold">
+                <i class="fa-solid fa-bell me-2"></i>
+                Đơn hàng thành phẩm cần xử lý
+                <span class="badge bg-danger"><?= count($eligibleDocuments) ?></span>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Đơn hàng</th>
+                            <th>Khách hàng</th>
+                            <th>Kho xuất</th>
+                            <th>Ngày giao dự kiến</th>
+                            <th>Trạng thái</th>
+                            <th>Thao tác</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    <?php foreach ($eligibleDocuments as $document): ?>
+                        <tr>
+                            <td class="fw-bold"><?= wmsEsc($document['code']) ?></td>
+                            <td><?= wmsEsc($document['customer_name']) ?></td>
+                            <td><?= wmsEsc($document['warehouse_code']) ?></td>
+                            <td><?= wmsEsc($document['delivery_date'] ?? 'Chưa xác định') ?></td>
+                            <td>
+                                <?php if ($finishedPendingByOrder[$document['code']] ?? false): ?>
+                                    <span class="badge bg-warning text-dark">Chờ bàn giao</span>
+                                <?php elseif (!empty($finishedChoicesByOrder[$document['code']])): ?>
+                                    <span class="badge bg-success">Chờ lập phiếu xuất</span>
+                                <?php else: ?>
+                                    <span class="badge bg-secondary">Chưa có hàng khả dụng</span>
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <button type="button"
+                                    class="btn btn-sm btn-outline-primary"
+                                    data-reference="<?= wmsEsc($document['code']) ?>"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#issueModal"
+                                    onclick="document.querySelector('#issueModal select[name=reference_code]').value = this.dataset.reference;">
+                                    Xem đơn hàng
+                                </button>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <?php elseif ($eligibleDocuments === []): ?>
 
             <div class="alert alert-warning">
 
@@ -2934,12 +3099,32 @@ include __DIR__ . '/../../includes/navbar.php';
                                         data-bs-toggle="modal"
                                         data-bs-target="#handover<?= (int) $issue['id'] ?>">
 
-                                        <?= $waitingHandover && hasRole(ROLE_STAFF)
+                                        <?= $isRaw && $waitingHandover && hasRole(ROLE_STAFF)
                                             ? 'Kiểm đếm / Bàn giao'
                                             : 'Xem chi tiết' ?>
 
                                     </button>
 
+                                <?php endif; ?>
+
+                                <?php if (
+                                    !$isRaw
+                                    && $waitingHandover
+                                    && hasRole(ROLE_STAFF)
+                                    && !empty($issueItemsById[(int)$issue['id']])
+                                ): ?>
+                                    <form method="post" class="d-inline"
+                                        onsubmit="return confirm('Xác nhận đã bàn giao đủ hàng theo phiếu xuất?');">
+                                        <?= csrfField() ?>
+                                        <input type="hidden" name="action"
+                                            value="handover">
+                                        <input type="hidden" name="issue_id"
+                                            value="<?= (int)$issue['id'] ?>">
+                                        <button type="submit"
+                                            class="btn btn-sm btn-success">
+                                            Xác nhận bàn giao
+                                        </button>
+                                    </form>
                                 <?php endif; ?>
 
                                 <?php if ($waitingHandover && $canApprove): ?>
@@ -3116,7 +3301,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                             </div>
 
-                            <?php if ($canHandover): ?>
+                            <?php if ($canHandover && $isRaw): ?>
 
                                 <div class="alert alert-warning">
 
@@ -3142,9 +3327,11 @@ include __DIR__ . '/../../includes/navbar.php';
                                             <th>Ngày nhập còn tồn</th>
                                             <th>Vị trí</th>
                                             <th>Đơn vị</th>
-                                            <th>SL dự kiến</th>
-                                            <th>SL thực xuất</th>
-                                            <th>Chênh lệch</th>
+                                            <th><?= $isRaw ? 'SL dự kiến' : 'Số lượng xuất' ?></th>
+                                            <?php if ($isRaw): ?>
+                                                <th>SL thực xuất</th>
+                                                <th>Chênh lệch</th>
+                                            <?php endif; ?>
 
                                         </tr>
 
@@ -3193,7 +3380,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                             <td class="fw-bold">
 
                                                 <?= number_format(
-                                                    (float) $item['requested_quantity'],
+                                                    (float) ((!$isRaw && $isIssued) ? $item['actual_quantity'] : $item['requested_quantity']),
                                                     0,
                                                     ',',
                                                     '.'
@@ -3201,9 +3388,9 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                             </td>
 
-                                            <td style="min-width: 140px">
+                                            <?php if ($isRaw): ?><td style="min-width: 140px">
 
-                                                <?php if ($canHandover): ?>
+                                                <?php if ($canHandover && $isRaw): ?>
 
                                                     <input
                                                         type="number"
@@ -3253,6 +3440,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 <?php endif; ?>
 
                                             </td>
+<?php endif; ?>
 
                                         </tr>
 
@@ -3262,7 +3450,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                                         <tr>
 
-                                            <td colspan="9" class="text-center text-muted">
+                                            <td colspan="<?= $isRaw ? 9 : 7 ?>" class="text-center text-muted">
                                                 Không có dữ liệu chi tiết phiếu.
                                             </td>
 
@@ -3276,7 +3464,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                             </div>
 
-                            <?php if ($canHandover): ?>
+                            <?php if ($canHandover && $isRaw): ?>
 
                                 <label class="form-label fw-bold">
                                     Lý do chênh lệch
@@ -3319,7 +3507,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
                             </button>
 
-                            <?php if ($canHandover): ?>
+                            <?php if ($canHandover && $isRaw): ?>
 
                                 <button type="submit" class="btn btn-success">
 
@@ -3407,7 +3595,363 @@ include __DIR__ . '/../../includes/navbar.php';
 
                     </select>
 
-<?php if (hasRole(ROLE_STAFF)): ?>
+<?php if (hasRole(ROLE_STAFF) && !$isRaw): ?>
+
+
+
+<?php foreach ($eligibleDocuments as $document): ?>
+
+<section class="finished-order-panel mt-3"
+    data-reference="<?= wmsEsc($document['code']) ?>" hidden>
+
+    <?php
+        $lines = $finishedOrderLines[$document['code']] ?? [];
+        $positions = $finishedChoicesByOrder[$document['code']] ?? [];
+    ?>
+
+    <h6 class="fw-bold">1. Thông tin đơn hàng</h6>
+
+    <div class="small mb-2">
+        <strong>Đơn hàng:</strong> <?= wmsEsc($document['code']) ?>
+        <br>
+        <strong>Khách hàng:</strong> <?= wmsEsc($document['customer_name']) ?>
+        <br>
+        <strong>Kho xuất:</strong> <?= wmsEsc($document['warehouse_code']) ?>
+        <br>
+        <strong>Ngày giao:</strong>
+        <?= !empty($document['delivery_date']) ? wmsEsc(formatDate($document['delivery_date'])) : 'Đơn hàng chưa nhập ngày giao' ?>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table table-bordered align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Thành phẩm</th>
+                    <th>ĐVT</th>
+                    <th>Khách đặt</th>
+                    <th>Đã giao</th>
+
+
+
+                </tr>
+            </thead>
+            <tbody>
+
+            <?php foreach ($lines as $line): ?>
+                <?php
+                    $pid = (int)$line['product_id'];
+                ?>
+
+                <tr data-order-product="<?= $pid ?>"
+                    data-remaining="<?= (int)$line['remaining'] ?>"
+                    data-sku="<?= wmsEsc($line['sku']) ?>">
+
+                    <td>
+                        <strong><?= wmsEsc($line['sku']) ?></strong>
+                        <div><?= wmsEsc($line['name']) ?></div>
+                    </td>
+                    <td><?= wmsEsc($line['unit']) ?></td>
+                    <td><?= (int)$line['ordered_qty'] ?></td>
+                    <td><?= (int)$line['shipped_qty'] ?></td>
+
+
+
+
+                </tr>
+
+            <?php endforeach; ?>
+
+            </tbody>
+        </table>
+    </div>
+
+    <h6 class="fw-bold mt-3">2. Chọn số lượng xuất theo lô và vị trí</h6>
+
+    <?php if ($finishedPendingByOrder[$document['code']] ?? false): ?>
+
+        <div class="alert alert-warning">
+            Đơn hàng đã có phiếu xuất chờ bàn giao.
+            Hãy xử lý phiếu đó trước.
+        </div>
+
+    <?php elseif (!$positions): ?>
+
+        <div class="alert alert-warning">
+            Chưa có hàng đạt QC, còn hạn và khả dụng để xuất.
+        </div>
+
+    <?php else: ?>
+
+        <div class="table-responsive">
+            <table class="table table-bordered align-middle">
+                <thead class="table-light">
+                    <tr>
+                        <th>Thành phẩm</th>
+                        <th>Số lô</th>
+                        <th>Hạn sử dụng</th>
+                        <th>Ngày nhập</th>
+                        <th>Ưu tiên</th>
+                        <th>Vị trí</th>
+                        <th>Khả dụng</th>
+
+                        <th>Số lượng xuất</th>
+                    </tr>
+                </thead>
+                <tbody>
+
+                <?php $priorityByProduct = []; ?>
+
+                <?php foreach ($positions as $position): ?>
+
+                    <?php
+                        $pid = (int)$position['product_id'];
+                        $priorityByProduct[$pid] =
+                            ($priorityByProduct[$pid] ?? 0) + 1;
+                    ?>
+
+                    <tr>
+                        <td><?= wmsEsc($position['sku']) ?></td>
+                        <td><?= wmsEsc($position['lot_number']) ?></td>
+                        <td><?= wmsEsc($position['expiry_date']) ?></td>
+                        <td>
+    <?php if (!empty($position['fifo_date'])): ?>
+
+        <?= wmsEsc(formatDateTime($position['fifo_date'])) ?>
+
+    <?php elseif (!empty($position['receipt_recorded_at'])): ?>
+
+        <?= wmsEsc(formatDateTime($position['receipt_recorded_at'])) ?>
+
+        <div class="small text-muted">
+            Phiếu nhập cũ nhất đã ghi nhận
+        </div>
+
+    <?php else: ?>
+
+        <?php if (!empty($position['opening_recorded_at'])): ?>
+
+            <?= wmsEsc(formatDate($position['opening_recorded_at'])) ?>
+
+            <div class="small text-muted">Tồn đầu kỳ</div>
+
+        <?php else: ?>
+
+            <span class="text-muted">Chưa có lịch sử nhập</span>
+
+        <?php endif; ?>
+
+    <?php endif; ?>
+</td>
+                        <td>
+                            <span class="badge bg-success">
+                                <?= $priorityByProduct[$pid] ?>
+                            </span>
+                        </td>
+                        <td><?= wmsEsc($position['location_code']) ?></td>
+                        <td class="fw-bold text-success">
+                            <?= wmsEsc(number_format((float)$position['stock_quantity'], 0, ',', '.')) ?>
+                            <?= wmsEsc($position['unit']) ?>
+                        </td>
+
+                        <td style="min-width:140px">
+                            <div class="input-group">
+                                <input type="number"
+                                    class="form-control finished-direct-qty"
+                                    name="finished_qty[<?= (int)$position['inventory_id'] ?>]"
+                                    data-product="<?= $pid ?>"
+                                    min="0"
+                                    max="<?= (int)$position['available'] ?>"
+                                    step="1"
+                                    placeholder="0"
+                                    disabled>
+                                <span class="input-group-text">
+                                    <?= wmsEsc($position['unit']) ?>
+                                </span>
+                            </div>
+                        </td>
+                    </tr>
+
+                <?php endforeach; ?>
+
+                </tbody>
+            </table>
+        </div>
+
+    <?php endif; ?>
+
+</section>
+
+<?php endforeach; ?>
+
+<div id="finishedOrderWarning" class="alert alert-warning mt-3" hidden>
+    <label class="form-label fw-bold">
+        Lý do xuất khác thứ tự FEFO/FIFO
+    </label>
+    <textarea name="fifo_reason"
+        id="finishedOrderReason"
+        class="form-control"
+        maxlength="200"
+        rows="2"
+        disabled></textarea>
+</div>
+
+<div id="finishedOrderMessage" class="fw-bold mt-2"></div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const modal = document.getElementById('issueModal');
+    const form = modal.querySelector('form');
+    const select = form.elements.reference_code;
+    const message = document.getElementById('finishedOrderMessage');
+    const reason = document.getElementById('finishedOrderReason');
+    const warning = document.getElementById('finishedOrderWarning');
+    const submit = form.querySelector('button[type="submit"]');
+    const panels = [...modal.querySelectorAll('.finished-order-panel')];
+
+    function refresh() {
+        let total = 0;
+        let invalid = false;
+        let violation = false;
+        const earlier = {};
+        const errors = [];
+
+        panels.forEach(panel => {
+
+            const active = panel.dataset.reference === select.value;
+            panel.hidden = !active;
+
+            const groups = new Map();
+
+            panel.querySelectorAll('[data-order-product]').forEach(row => {
+                groups.set(row.dataset.orderProduct, {
+                    limit: Number(row.dataset.remaining),
+                    picked: 0,
+                    sku: row.dataset.sku,
+                    cell: null
+                });
+            });
+
+            panel.querySelectorAll('.finished-direct-qty').forEach(input => {
+
+                input.disabled = !active;
+
+                if (!active) {
+                    input.value = '';
+                    return;
+                }
+
+                const group = groups.get(input.dataset.product);
+                const value = input.value.trim();
+                const qty = value === '' ? 0 : Number(value);
+                const max = Number(input.max);
+
+                if (
+                    !group
+                    || input.validity.badInput
+                    || (value !== '' && !/^(?:0|[1-9]\d*)$/.test(value))
+                    || !Number.isSafeInteger(qty)
+                    || qty < 0
+                    || qty > max
+                    || qty > 1000000000
+                ) {
+                    invalid = true;
+                    errors.push(
+                        (group ? group.sku : '') +
+                        ': số lượng không hợp lệ hoặc vượt khả dụng vị trí.'
+                    );
+                    return;
+                }
+
+                group.picked += qty;
+                total += qty;
+
+                if (qty > 0 && (earlier[input.dataset.product] || 0) > 0) {
+                    violation = true;
+                }
+
+                earlier[input.dataset.product] =
+                    (earlier[input.dataset.product] || 0) +
+                    Math.max(0, max - qty);
+            });
+
+            groups.forEach(group => {
+
+
+                if (active && group.picked > group.limit) {
+                    invalid = true;
+                    errors.push(
+                        group.sku +
+                        ': tổng xuất vượt số còn phải giao (' +
+                        group.limit + ').'
+                    );
+                }
+            });
+        });
+
+        warning.hidden = !violation;
+        reason.required = violation;
+        reason.disabled = !violation;
+
+        if (!violation) {
+            reason.value = '';
+        }
+
+        const ready =
+            !invalid
+            && total > 0
+            && (!violation || reason.value.trim() !== '');
+
+        submit.disabled = !ready;
+
+        message.textContent = errors.length
+            ? errors.join(' ')
+            : total === 0
+                ? ''
+                : violation && !reason.value.trim()
+                    ? 'Nhập lý do nếu xuất khác FEFO/FIFO.'
+                    : '';
+
+        message.className = (
+            invalid
+                ? 'text-danger'
+                : ready
+                    ? 'text-success'
+                    : 'text-muted'
+        ) + ' fw-bold mt-2';
+
+        return ready;
+    }
+
+    select.addEventListener('change', refresh);
+    modal.addEventListener('shown.bs.modal', refresh);
+    modal.addEventListener('input', refresh);
+
+    form.addEventListener('submit', event => {
+        if (!refresh()) {
+            event.preventDefault();
+        }
+    });
+
+    refresh();
+
+    const reference =
+        new URLSearchParams(location.search).get('reference');
+
+    if (
+        reference
+        && [...select.options].some(option => option.value === reference)
+    ) {
+        select.value = reference;
+        refresh();
+
+        if (window.bootstrap) {
+            bootstrap.Modal.getOrCreateInstance(modal).show();
+        }
+    }
+});
+</script>
+
+<?php elseif (hasRole(ROLE_STAFF)): ?>
 
 <div class="alert alert-info mt-3">
     Tích chọn lô và vị trí muốn xuất, sau đó nhập số lượng dự kiến.
@@ -3590,7 +4134,174 @@ include __DIR__ . '/../../includes/navbar.php';
     const form = select.closest('form');
     const message = document.getElementById('finishedQtyMessage');
 
+    function validateFinishedOrder() {
+        const groups = Object.create(null);
+        const errors = [];
+        const missing = [];
+        const earlier = Object.create(null);
+
+        let total = 0;
+        let priorityViolation = false;
+
+        modal.querySelectorAll(
+            '.finished-choice:not([hidden]) .finished-qty'
+        ).forEach(input => {
+
+            const pick = input.closest('td')
+                .querySelector('.finished-pick');
+
+            const pid = input.dataset.product;
+
+            const sku = input.closest('tr')
+                .querySelector('strong').textContent.trim();
+
+            const limit = Number(input.dataset.remaining);
+            const available = Number(input.max);
+
+            const group = groups[pid] ??= {
+                sku,
+                limit,
+                qty: 0
+            };
+
+            input.disabled = !pick.checked;
+            input.required = pick.checked;
+
+            if (!pick.checked) {
+                input.value = '';
+            }
+
+            let qty = 0;
+
+            if (pick.checked) {
+
+                const value = input.value.trim();
+
+                if (input.validity.badInput) {
+                    errors.push(
+                        sku + ': số lượng không hợp lệ.'
+                    );
+
+                } else if (value === '') {
+
+                    missing.push(sku);
+
+                } else if (
+                    !/^[1-9]\d*$/.test(value)
+                    || Number(value) > 1000000000
+                ) {
+
+                    errors.push(
+                        sku + ': phải nhập số nguyên dương.'
+                    );
+
+                } else {
+
+                    qty = Number(value);
+
+                    if (qty > available) {
+                        errors.push(
+                            sku + ': vượt khả dụng tại vị trí ('
+                            + available + ').'
+                        );
+                    }
+
+                    group.qty += qty;
+                    total += qty;
+                }
+            }
+
+            if (
+                qty > 0
+                && (earlier[pid] || 0) > 0
+            ) {
+                priorityViolation = true;
+            }
+
+            earlier[pid] =
+                (earlier[pid] || 0)
+                + Math.max(0, available - qty);
+        });
+
+        Object.values(groups).forEach(group => {
+
+            if (group.qty > group.limit) {
+
+                errors.push(
+                    group.sku
+                    + ': vượt nhu cầu còn lại ('
+                    + group.limit + ').'
+                );
+            }
+        });
+
+        const warning =
+            document.getElementById('fifoWarning');
+
+        const reasonPanel =
+            document.getElementById('fifoReasonPanel');
+
+        const reason =
+            document.getElementById('fifoReason');
+
+        warning.hidden = !priorityViolation;
+        reasonPanel.hidden = !priorityViolation;
+        reason.required = priorityViolation;
+
+        if (!priorityViolation) {
+            reason.value = '';
+        }
+
+        const summary = Object.values(groups)
+            .map(group =>
+                group.sku + ': '
+                + group.qty + '/' + group.limit
+            )
+            .join(' | ');
+
+        const ready =
+            !errors.length
+            && !missing.length
+            && total > 0
+            && (
+                !priorityViolation
+                || reason.value.trim() !== ''
+            );
+
+        const status = errors.length
+            ? errors.join(' ')
+            : missing.length
+                ? 'Nhập số lượng hoặc bỏ chọn vị trí: '
+                    + [...new Set(missing)].join(', ')
+                : total === 0
+                    ? 'Chọn lô và nhập số lượng cần xuất.'
+                    : priorityViolation && !reason.value.trim()
+                        ? 'Nhập lý do khác FEFO/FIFO.'
+                        : 'Số lượng xuất hợp lệ.';
+
+        message.textContent = status + (
+            summary
+                ? ' | Đã chọn / nhu cầu còn lại: ' + summary
+                : ''
+        );
+
+        message.className = (
+            errors.length
+                ? 'text-danger'
+                : ready
+                    ? 'text-success'
+                    : 'text-warning'
+        ) + ' fw-bold mt-2';
+
+        return ready;
+    }
+
     function validate() {
+
+        if (!<?= $isRaw ? 'true' : 'false' ?>) {
+            return validateFinishedOrder();
+        }
+
         let total = 0;
         let selectedPositions = 0;
         let valid = true;
