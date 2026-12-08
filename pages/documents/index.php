@@ -402,10 +402,31 @@ include __DIR__ . '/../../includes/navbar.php';
                                 class="badge text-bg-<?= in_array($document['status'], ['COMPLETED', 'RECEIVED', 'SHIPPED', 'APPROVED', 'APPROVED_FOR_RECEIPT', 'BALANCED'], true) ? 'success' : (in_array($document['status'], ['PENDING', 'WAITING_APPROVAL', 'QC_INSPECTING', 'WAITING_MANAGER', 'WAITING_DIRECTOR'], true) ? 'warning' : 'secondary') ?>"><?= wmsEsc($document['status']) ?></span>
                         </td>
                         <td>
-                            <?php if ($document['type'] === 'QC' && !canAccessPage('qaqc')): ?>
-                                <span class="small text-muted">Chỉ QA/QC</span>
-                            <?php else: ?>
+                            <?php
+                            $targetPageKey = match ($document['type']) {
+                                'PO' => 'po',
+                                'SO' => 'sales_orders',
+                                'MATERIAL_REQUEST' => $staffWarehouse !== null ? 'issues_raw' : 'material_requests',
+                                'RECEIPT' => $staffWarehouse !== null
+                                    ? 'documents'
+                                    : (($document['source_type'] ?? '') === 'DEFECTIVE_RETURN'
+                                        ? 'defective'
+                                        : (($document['source_type'] ?? '') === 'RAW_MATERIAL' ? 'receipts_raw' : 'receipts_finished')),
+                                'ISSUE' => $staffWarehouse !== null
+                                    ? 'documents'
+                                    : (($document['source_type'] ?? '') === 'TO_CUSTOMER' ? 'issues_finished' : 'issues_raw'),
+                                'TRANSFER' => 'transfers',
+                                'DEFECTIVE' => 'defective',
+                                'QC' => 'qaqc',
+                                'AUDIT' => 'audits',
+                                'AUDIT_LOG' => 'audit_logs',
+                                default => '',
+                            };
+                            ?>
+                            <?php if ($targetPageKey !== '' && canAccessPage($targetPageKey)): ?>
                                 <a class="btn btn-sm btn-outline-primary" href="<?= wmsEsc($document['url']) ?>">Mở phân hệ</a>
+                            <?php else: ?>
+                                <span class="small text-muted"><?= $document['type'] === 'QC' ? 'Chỉ QA/QC' : 'Chỉ xem' ?></span>
                             <?php endif; ?>
                         </td>
                     </tr>

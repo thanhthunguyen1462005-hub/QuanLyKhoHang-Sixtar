@@ -358,7 +358,7 @@ include __DIR__ . '/../../includes/navbar.php';
     </div>
     <?php if ($flash): ?><div class="alert alert-<?= wmsEsc($flash['type']) ?>"><?= wmsEsc($flash['message']) ?></div><?php endif; ?>
     <?php if ($loadError): ?><div class="alert alert-danger"><?= wmsEsc($loadError) ?></div><?php endif; ?>
-    <div class="alert alert-info">Khi duyệt, hệ thống giữ số hàng đạt QC hiện có tại kho được chọn. Phần thiếu được sản xuất theo kế hoạch gắn với SO; thành phẩm sau khi QC đạt và nhập kho sẽ được giữ cho đúng đơn. Tạo phiếu xuất tại <a href="<?= BASE_URL ?>/pages/issues/?type=finished">Xuất thành phẩm</a>.</div>
+    <div class="alert alert-info">Khi duyệt SO, hệ thống kiểm tra tồn đạt QC tại kho thành phẩm được chọn và hỗ trợ tạo kế hoạch sản xuất cho phần thiếu. Tồn kho được giữ chỗ khi Nhân viên kho lập phiếu xuất<?php if (canAccessPage('issues_finished')): ?> tại <a href="<?= BASE_URL ?>/pages/issues/?type=finished">Xuất thành phẩm</a><?php else: ?> tại phân hệ Xuất thành phẩm<?php endif; ?> và chỉ trừ tồn khi Quản lý kho duyệt xuất.</div>
     <div class="table-responsive bg-white border rounded shadow-sm mb-4">
         <table class="table table-hover align-middle mb-0">
             <thead class="table-light"><tr><th>Mã SO</th><th>Khách hàng</th><th>Ngày đặt / giao</th><th>Hàng đã xuất / đặt</th><th>Tổng tiền</th><th>Kho</th><th>Người lập</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
@@ -427,7 +427,12 @@ include __DIR__ . '/../../includes/navbar.php';
                                 <?= csrfField() ?><input type="hidden" name="order_id" value="<?= (int) $order['id'] ?>"><input type="hidden" name="reason">
                                 <button class="btn btn-sm btn-outline-danger" name="action" value="reject">Từ chối</button>
                             </form>
-                        <?php elseif ($order['status'] === 'APPROVED'): ?><a class="btn btn-sm btn-outline-primary" href="<?= BASE_URL ?>/pages/issues/?type=finished">Tạo phiếu xuất</a>
+                        <?php elseif ($order['status'] === 'APPROVED'): ?>
+                            <?php if (canAccessPage('issues_finished')): ?>
+                                <a class="btn btn-sm btn-outline-primary" href="<?= BASE_URL ?>/pages/issues/?type=finished"><?= hasRole(ROLE_STAFF) ? 'Tạo phiếu xuất' : 'Xem phiếu xuất' ?></a>
+                            <?php else: ?>
+                                <span class="small text-muted">Chờ kho xuất hàng</span>
+                            <?php endif; ?>
                         <?php elseif ($order['status'] === 'SHIPPED'): ?><span class="small text-success">Đã xuất kho</span><?php endif; ?>
                     </td>
                 </tr>

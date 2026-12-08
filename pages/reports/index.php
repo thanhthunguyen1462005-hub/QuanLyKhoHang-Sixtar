@@ -724,8 +724,7 @@ include __DIR__ . '/../../includes/navbar.php';
             && (int) $period['issued_documents'] === 0
             && (int) $period['completed_transfers'] === 0): ?>
             <div class="alert alert-info" role="status" data-report-section="movements">
-                Kỳ này chưa có phiếu nhập, xuất hoặc điều chuyển đã hoàn tất được lưu trong database.
-                Các biểu mẫu nhập/xuất hiện chưa ghi giao dịch thật; vì vậy những chỉ số này là 0, không phải dữ liệu ước đoán.
+                Kỳ này chưa phát sinh phiếu nhập, xuất hoặc điều chuyển đã hoàn tất trong khoảng thời gian đã chọn.
             </div>
         <?php endif; ?>
         <div class="row g-3 mb-4">

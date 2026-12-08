@@ -1677,6 +1677,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                          :product_id, :lot_id, :quantity)'
                 );
 
+                $syncLocationOccupied = $pdo->prepare(
+                    'UPDATE warehouse_locations
+                     SET is_occupied = CASE
+                         WHEN EXISTS (
+                             SELECT 1 FROM inventory
+                             WHERE location_id = :loc_check AND quantity > 0
+                         ) THEN 1 ELSE 0
+                     END
+                     WHERE id = :loc_id'
+                );
+
                 $auditChanges = [];
 
                 foreach ($adjustments as $adjustment) {
@@ -1712,6 +1723,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             'quantity' => $actualQuantity,
                         ]);
                     }
+
+                    $syncLocationOccupied->execute([
+                        'loc_check' => (int) $item['location_id'],
+                        'loc_id' => (int) $item['location_id'],
+                    ]);
 
                     if (
                         abs(

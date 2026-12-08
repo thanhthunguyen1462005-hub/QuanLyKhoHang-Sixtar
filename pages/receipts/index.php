@@ -50,8 +50,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $requestQuery = $pdo->prepare(
                 "SELECT r.id, r.request_code, r.status, r.qc_inspection_id,
-                        q.result, q.approval_status, q.passed_quantity
+                        q.result, q.approval_status, q.passed_quantity,
+                        pp.order_code,
+                        so.approved_warehouse_id AS so_approved_warehouse_id,
+                        sow.code AS so_warehouse_code
                  FROM finished_goods_inbound_requests r
+                 JOIN production_plans pp ON pp.id = r.production_plan_id
+                 LEFT JOIN sales_orders so ON so.order_code = pp.order_code
+                 LEFT JOIN warehouses sow ON sow.id = so.approved_warehouse_id
                  LEFT JOIN qc_inspections q ON q.id = r.qc_inspection_id
                  WHERE r.id = :id FOR UPDATE"
             );
@@ -64,6 +70,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 || (float) $request['passed_quantity'] <= 0
             ) {
                 throw new DomainException('Yêu cầu nhập thành phẩm chưa QC đạt hoặc đã được xử lý.');
+            }
+            if (
+                !empty($request['so_approved_warehouse_id'])
+                && $warehouseId !== (int) $request['so_approved_warehouse_id']
+            ) {
+                throw new DomainException(
+                    'Đơn hàng ' . $request['order_code']
+                    . ' đã duyệt xuất tại kho ' . ($request['so_warehouse_code'] ?? ('#' . $request['so_approved_warehouse_id']))
+                    . '; phải chỉ định nhập thành phẩm về đúng kho đó.'
+                );
             }
             $update = $pdo->prepare(
                 "UPDATE finished_goods_inbound_requests
@@ -155,30 +171,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->commit();
             $flashType = 'success';
             $flashText = $isDefectiveReturn
-                ? 'Đã từ chối phiếu tái nhập; hồ sơ hàng trả về vẫn mở để xử lý lại.'
-                : 'Đã từ chối phiếu nhập; yêu cầu nguyên liệu được mở lại để lập chứng từ mới.';
+                ? 'Đã từ chối phiếu nhập hàng trả về; hồ sơ hàng trả về vẫn mở để xử lý lại.'
+                : ($isRaw
+                    ? 'Đã từ chối phiếu nhập; yêu cầu nguyên liệu được mở lại để lập chứng từ mới.'
+                    : 'Đã từ chối phiếu nhập thành phẩm; yêu cầu nhập thành phẩm được mở lại để lập phiếu mới.');
         } else {
             $warehouseQuery = $pdo->prepare(
                 'SELECT id, code, type, status, is_audit_locked FROM warehouses WHERE id = :id FOR UPDATE'
             );
             $warehouseQuery->execute(['id' => $receipt['warehouse_id']]);
             $warehouse = $warehouseQuery->fetch();
-            if ($warehouse === false || $warehouse['type'] !== $expectedType || $warehouse['status'] !== 'ACTIVE' || (int) $warehouse['is_audit_locked'] === 1) {
+            $isQuarantineReturn = $isDefectiveReturn && $warehouse !== false && $warehouse['type'] === 'DEFECTIVE_RETURN';
+            if (
+                $warehouse === false
+                || ($warehouse['type'] !== $expectedType && !$isQuarantineReturn)
+                || $warehouse['status'] !== 'ACTIVE'
+                || (int) $warehouse['is_audit_locked'] === 1
+            ) {
                 throw new DomainException('Kho nhập không phù hợp, không hoạt động hoặc đang khóa kiểm kê.');
             }
             $qcQuery = $pdo->prepare(
-                'SELECT id, inspection_type, reference_code, result, approval_status, passed_quantity
+                'SELECT id, inspection_type, reference_code, result, approval_status, passed_quantity, rejected_quantity
                  FROM qc_inspections WHERE id = :id FOR UPDATE'
             );
             $qcQuery->execute(['id' => $receipt['qc_inspection_id']]);
             $qc = $qcQuery->fetch();
             $requiredQcType = $isRaw ? 'INCOMING_MATERIAL' : ($isDefectiveReturn ? 'CUSTOMER_RETURN' : 'PRODUCTION_OUTPUT');
+            $allowedQcResults = $isQuarantineReturn ? ['REJECTED', 'PARTIAL'] : ['PASSED', 'PARTIAL'];
             if (
                 $qc === false || $qc['inspection_type'] !== $requiredQcType
-                || !in_array($qc['result'], ['PASSED', 'PARTIAL'], true)
+                || !in_array($qc['result'], $allowedQcResults, true)
                 || $qc['approval_status'] !== 'APPROVED'
             ) {
-                throw new DomainException('Biên bản QA/QC chưa đạt hoặc chưa được phê duyệt.');
+                throw new DomainException('Biên bản QA/QC chưa phù hợp hoặc chưa được phê duyệt.');
             }
             $requestId = null;
             $requestCode = null;
@@ -286,7 +311,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $totalQuantity = 0.0;
             foreach ($items as $item) {
-                if (
+                if ($isQuarantineReturn) {
+                    if (
+                        (int) $item['lot_product_id'] !== (int) $item['product_id']
+                        || (int) $item['location_warehouse_id'] !== (int) $receipt['warehouse_id']
+                        || (int) $item['location_status'] !== 1 || (float) $item['quantity'] <= 0
+                    ) {
+                        throw new DomainException('Có dòng hàng sai lô hoặc vị trí không thuộc kho cách ly.');
+                    }
+                } elseif (
                     $item['product_type'] !== $expectedType || $item['qc_status'] !== 'PASSED'
                     || (int) $item['lot_product_id'] !== (int) $item['product_id']
                     || $item['expiry_date'] < date('Y-m-d')
@@ -303,8 +336,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $totalQuantity += (float) $item['quantity'];
             }
-            if ($totalQuantity > (float) $qc['passed_quantity'] + 0.0005) {
-                throw new DomainException('Số lượng trên phiếu vượt số lượng QA/QC đạt.');
+            $qcAllowedQuantity = $isQuarantineReturn
+                ? (float) ($qc['rejected_quantity'] ?? 0)
+                : (float) $qc['passed_quantity'];
+            if ($totalQuantity > $qcAllowedQuantity + 0.0005) {
+                throw new DomainException(
+                    $isQuarantineReturn
+                        ? 'Số lượng trên phiếu vượt số lượng QA/QC đánh giá lỗi cần cách ly.'
+                        : 'Số lượng trên phiếu vượt số lượng QA/QC đạt.'
+                );
             }
             if (!$isRaw && !$isDefectiveReturn && $totalQuantity > (float) $request['requested_quantity'] + 0.0005) {
                 throw new DomainException('Số lượng nhập vượt yêu cầu thành phẩm.');
@@ -321,7 +361,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
                 recordStockMovement(
                     $pdo,
-                    'RECEIPT',
+                    $isDefectiveReturn ? 'RETURN_IN' : 'RECEIPT',
                     (int) $receipt['warehouse_id'],
                     (int) $item['location_id'],
                     (int) $item['product_id'],
@@ -400,12 +440,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->prepare("UPDATE stock_receipts SET status = 'RECEIVED', approved_by = :user_id, receipt_date = NOW() WHERE id = :id")
                 ->execute(['user_id' => currentUser()['id'], 'id' => $receiptId]);
             if ($isDefectiveReturn) {
+                $defectiveDisposition = $isQuarantineReturn ? 'MOVE_TO_DEFECTIVE' : 'RESTOCK_GOODS';
                 $pdo->prepare(
                     "INSERT INTO defective_return_dispositions
                         (defective_return_id, disposition, quantity, document_type, document_code, created_by)
-                     VALUES (:return_id, 'RESTOCK_GOODS', :quantity, 'RECEIPT', :document_code, :created_by)"
+                     VALUES (:return_id, :disposition, :quantity, 'RECEIPT', :document_code, :created_by)"
                 )->execute([
                             'return_id' => $defectiveReturnId,
+                            'disposition' => $defectiveDisposition,
                             'quantity' => $totalQuantity,
                             'document_code' => $receipt['receipt_code'],
                             'created_by' => currentUser()['id'],
@@ -540,6 +582,8 @@ if ($pdo !== null) {
                         r.assigned_by, r.warehouse_id,
                         r.qc_inspection_id,
                         pp.plan_code, pp.order_code,
+                        so.approved_warehouse_id AS so_warehouse_id,
+                        sow.code AS so_warehouse_code,
                         p.sku, p.name AS product_name,
                         l.lot_number, q.qc_code,
                         q.result AS qc_result,
@@ -548,6 +592,10 @@ if ($pdo !== null) {
                  FROM finished_goods_inbound_requests r
                  JOIN production_plans pp
                     ON pp.id = r.production_plan_id
+                 LEFT JOIN sales_orders so
+                    ON so.order_code = pp.order_code
+                 LEFT JOIN warehouses sow
+                    ON sow.id = so.approved_warehouse_id
                  JOIN products p
                     ON p.id = r.product_id
                  JOIN product_lots l
@@ -567,22 +615,6 @@ if ($pdo !== null) {
 
             $finishedQuery->execute($scopeParams);
             $finishedInboundRequests = $finishedQuery->fetchAll();
-            $finishedInboundRequests = $pdo->query(
-                "SELECT r.id, r.request_code, r.status, r.requested_quantity,
-                        r.assigned_by, r.warehouse_id, r.qc_inspection_id,
-                        pp.plan_code, pp.order_code, p.sku, p.name AS product_name,
-                        l.lot_number, q.qc_code, q.result AS qc_result,
-                        q.passed_quantity, q.rejected_quantity,
-                        w.code AS warehouse_code
-                 FROM finished_goods_inbound_requests r
-                 JOIN production_plans pp ON pp.id = r.production_plan_id
-                 JOIN products p ON p.id = r.product_id
-                 JOIN product_lots l ON l.id = r.lot_id
-                 LEFT JOIN qc_inspections q ON q.id = r.qc_inspection_id
-                 LEFT JOIN warehouses w ON w.id = r.warehouse_id
-                 WHERE r.status IN ('PENDING_APPROVAL', 'WAITING_RECEIPT', 'RECEIPT_CREATED')
-                 ORDER BY r.id DESC"
-            )->fetchAll();
         }
     } catch (Throwable $e) {
         error_log('Stock receipt list failed: ' . $e->getMessage());
@@ -684,6 +716,7 @@ include __DIR__ . '/../../includes/navbar.php';
                                     <td><?= wmsEsc($request['status']) ?></td>
                                     <td class="text-nowrap">
                                         <?php if ($canApprove && $request['status'] === 'PENDING_APPROVAL'): ?>
+                                            <?php $soWhId = (int) ($request['so_warehouse_id'] ?? 0); ?>
                                             <form method="post" class="d-flex gap-1">
                                                 <?= csrfField() ?>
                                                 <input type="hidden" name="action" value="assign_finished">
@@ -691,13 +724,17 @@ include __DIR__ . '/../../includes/navbar.php';
                                                 <select class="form-select form-select-sm" name="warehouse_id" required>
                                                     <option value="">Kho thành phẩm</option>
                                                     <?php foreach ($finishedWarehouses as $warehouse): ?>
-                                                        <option value="<?= (int) $warehouse['id'] ?>">
+                                                        <?php if ($soWhId > 0 && (int) $warehouse['id'] !== $soWhId) continue; ?>
+                                                        <option value="<?= (int) $warehouse['id'] ?>" <?= $soWhId === (int) $warehouse['id'] ? 'selected' : '' ?>>
                                                             <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?>
                                                         </option>
                                                     <?php endforeach; ?>
                                                 </select>
                                                 <button class="btn btn-sm btn-success">Chỉ định kho</button>
                                             </form>
+                                            <?php if ($soWhId > 0): ?>
+                                                <div class="small text-primary mt-1">Theo kho SO: <?= wmsEsc($request['so_warehouse_code'] ?? '') ?></div>
+                                            <?php endif; ?>
                                         <?php elseif ($canCreate && $request['status'] === 'WAITING_RECEIPT'): ?>
                                             <a class="btn btn-sm btn-outline-primary"
                                                 href="<?= BASE_URL ?>/pages/receipts/finished.php?request_id=<?= (int) $request['id'] ?>">Lập
@@ -753,13 +790,12 @@ include __DIR__ . '/../../includes/navbar.php';
                                         type="hidden" name="receipt_id" value="<?= (int) $receipt['id'] ?>"><button
                                         class="btn btn-sm btn-success" name="action" value="approve">Duyệt & nhập</button>
                                 </form>
-                                <?php if ($isRaw || $receipt['receipt_type'] === 'DEFECTIVE_RETURN'): ?>
-                                    <form method="post" class="d-inline"
-                                        onsubmit="const r=prompt('Lý do từ chối:'); if(!r)return false; this.reason.value=r; return true;">
-                                        <?= csrfField() ?><input type="hidden" name="receipt_id"
-                                            value="<?= (int) $receipt['id'] ?>"><input type="hidden" name="reason"><button
-                                            class="btn btn-sm btn-outline-danger" name="action" value="reject">Từ chối</button>
-                                    </form><?php endif; ?>
+                                <form method="post" class="d-inline"
+                                    onsubmit="const r=prompt('Lý do từ chối:'); if(!r)return false; this.reason.value=r; return true;">
+                                    <?= csrfField() ?><input type="hidden" name="receipt_id"
+                                        value="<?= (int) $receipt['id'] ?>"><input type="hidden" name="reason"><button
+                                        class="btn btn-sm btn-outline-danger" name="action" value="reject">Từ chối</button>
+                                </form>
                             <?php else: ?>—<?php endif; ?>
                         </td>
                     </tr><?php endforeach; ?>

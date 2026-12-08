@@ -14,6 +14,34 @@ $defectiveScope = '';
 $defectiveParams = [];
 
 if ($staffWarehouse !== null) {
+    $staffWarehouseType = (string) (currentUser()['warehouse_type'] ?? '');
+    $extraCustomerReturnScope = '';
+    if ($staffWarehouseType === 'FINISHED_GOODS') {
+        $extraCustomerReturnScope = "
+            OR (
+                d.source_type = 'CUSTOMER_RETURN'
+                AND d.status = 'QC_DONE'
+                AND EXISTS (
+                    SELECT 1 FROM qc_inspections qi_sc
+                    WHERE qi_sc.id = d.qc_inspection_id
+                      AND qi_sc.passed_quantity > 0
+                )
+            )
+        ";
+    } elseif ($staffWarehouseType === 'DEFECTIVE_RETURN') {
+        $extraCustomerReturnScope = "
+            OR (
+                d.source_type = 'CUSTOMER_RETURN'
+                AND d.status = 'QC_DONE'
+                AND EXISTS (
+                    SELECT 1 FROM qc_inspections qi_sc
+                    WHERE qi_sc.id = d.qc_inspection_id
+                      AND qi_sc.rejected_quantity > 0
+                )
+            )
+        ";
+    }
+
     $defectiveScope = "
         (
             d.source_warehouse_id = :defect_source
@@ -32,6 +60,7 @@ if ($staffWarehouse !== null) {
                   AND sr.warehouse_id = :defect_receipt
                   AND sr.status IN ('PENDING', 'RECEIVED')
             )
+            {$extraCustomerReturnScope}
         )
     ";
 
@@ -97,7 +126,21 @@ $findCompletedDocumentQuantity = static function (PDO $pdo, array $record, strin
             "SELECT COALESCE(SUM(ri.quantity), 0)
              FROM stock_receipts r
              JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
+             JOIN warehouses rw ON rw.id = r.warehouse_id
              WHERE r.receipt_code = :document_code AND r.receipt_type = 'DEFECTIVE_RETURN'
+               AND rw.type = 'FINISHED_GOODS'
+               AND r.status = 'RECEIVED' AND r.reference_doc = :record_code
+               AND r.qc_inspection_id = :qc_id
+               AND ri.product_id = :product_id AND ri.lot_id = :lot_id"
+        );
+    } elseif ($documentType === 'RECEIPT' && $disposition === 'MOVE_TO_DEFECTIVE') {
+        $query = $pdo->prepare(
+            "SELECT COALESCE(SUM(ri.quantity), 0)
+             FROM stock_receipts r
+             JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
+             JOIN warehouses rw ON rw.id = r.warehouse_id
+             WHERE r.receipt_code = :document_code AND r.receipt_type = 'DEFECTIVE_RETURN'
+               AND rw.type = 'DEFECTIVE_RETURN'
                AND r.status = 'RECEIVED' AND r.reference_doc = :record_code
                AND r.qc_inspection_id = :qc_id
                AND ri.product_id = :product_id AND ri.lot_id = :lot_id"
@@ -356,8 +399,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $usedQuery = $pdo->prepare(
                 "SELECT COALESCE(SUM(ri.quantity), 0)
-                 FROM stock_receipts r JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
-                 WHERE r.receipt_type = 'DEFECTIVE_RETURN' AND r.reference_doc = :record_code
+                 FROM stock_receipts r
+                 JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
+                 JOIN warehouses rw ON rw.id = r.warehouse_id
+                 WHERE r.receipt_type = 'DEFECTIVE_RETURN' AND rw.type = 'FINISHED_GOODS'
+                   AND r.reference_doc = :record_code
                    AND r.qc_inspection_id = :qc_id AND r.status IN ('PENDING', 'RECEIVED')"
             );
             $usedQuery->execute(['record_code' => $record['record_code'], 'qc_id' => $record['qc_inspection_id']]);
@@ -412,6 +458,107 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->commit();
             $flashType = 'success';
             $flashText = 'Đã tạo phiếu nhập ' . $receiptCode . ' chờ Quản lý kho duyệt; tồn chưa thay đổi.';
+        } elseif ($action === 'create_quarantine_receipt') {
+            if (!$canManage && !hasRole(ROLE_STAFF)) {
+                throw new DomainException('Chỉ Nhân viên kho hoặc Quản lý kho được lập phiếu nhập hàng lỗi về kho cách ly.');
+            }
+            $recordId = filter_var($_POST['record_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $warehouseId = filter_var($_POST['warehouse_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $locationId = filter_var($_POST['location_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $quantity = wmsParseQuantity($_POST['quantity'] ?? null);
+            if ($recordId === false || $warehouseId === false || $locationId === false || $quantity === null) {
+                throw new DomainException('Thông tin phiếu nhập kho cách ly không hợp lệ.');
+            }
+            $recordQuery = $pdo->prepare(
+                "SELECT d.*, q.result AS qc_result, q.approval_status, q.rejected_quantity
+                 FROM defective_returns d
+                 JOIN qc_inspections q ON q.id = d.qc_inspection_id
+                 WHERE d.id = :id FOR UPDATE"
+            );
+            $recordQuery->execute(['id' => $recordId]);
+            $record = $recordQuery->fetch();
+            if (
+                $record === false || $record['status'] !== 'QC_DONE'
+                || $record['source_type'] !== 'CUSTOMER_RETURN'
+                || !in_array($record['qc_result'], ['REJECTED', 'PARTIAL'], true)
+                || $record['approval_status'] !== 'APPROVED'
+                || $record['lot_id'] === null
+                || (float) $record['rejected_quantity'] <= 0
+            ) {
+                throw new DomainException('Chỉ hàng khách trả có lô xác định và phần QC không đạt mới được nhập kho cách ly.');
+            }
+            $assertDefectiveRecordAccess($pdo, (int) $recordId);
+            assertWarehouseAccess((int) $warehouseId);
+            $warehouseQuery = $pdo->prepare(
+                "SELECT id FROM warehouses
+                 WHERE id = :id AND type = 'DEFECTIVE_RETURN' AND status = 'ACTIVE' AND is_audit_locked = 0 FOR UPDATE"
+            );
+            $warehouseQuery->execute(['id' => $warehouseId]);
+            if (!$warehouseQuery->fetchColumn()) {
+                throw new DomainException('Kho cách ly không hoạt động hoặc đang khóa kiểm kê.');
+            }
+            $locationQuery = $pdo->prepare(
+                'SELECT id FROM warehouse_locations WHERE id = :id AND warehouse_id = :warehouse_id AND status = 1 FOR UPDATE'
+            );
+            $locationQuery->execute(['id' => $locationId, 'warehouse_id' => $warehouseId]);
+            if (!$locationQuery->fetchColumn()) {
+                throw new DomainException('Vị trí không thuộc kho cách ly hoặc đang ngừng sử dụng.');
+            }
+            $lotQuery = $pdo->prepare('SELECT unit_cost FROM product_lots WHERE id = :lot_id AND product_id = :product_id FOR UPDATE');
+            $lotQuery->execute(['lot_id' => $record['lot_id'], 'product_id' => $record['product_id']]);
+            $unitCost = $lotQuery->fetchColumn();
+            if ($unitCost === false) {
+                throw new DomainException('Không tìm thấy lô hàng khớp với hồ sơ hàng trả về.');
+            }
+            $usedQuarantineQuery = $pdo->prepare(
+                "SELECT COALESCE(SUM(ri.quantity), 0)
+                 FROM stock_receipts r
+                 JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
+                 JOIN warehouses rw ON rw.id = r.warehouse_id
+                 WHERE r.receipt_type = 'DEFECTIVE_RETURN' AND rw.type = 'DEFECTIVE_RETURN'
+                   AND r.reference_doc = :record_code
+                   AND r.qc_inspection_id = :qc_id AND r.status IN ('PENDING', 'RECEIVED')"
+            );
+            $usedQuarantineQuery->execute(['record_code' => $record['record_code'], 'qc_id' => $record['qc_inspection_id']]);
+            if ((float) $usedQuarantineQuery->fetchColumn() + $quantity > (float) $record['rejected_quantity'] + 0.0005) {
+                throw new DomainException('Tổng phiếu nhập kho cách ly vượt số lượng QC không đạt.');
+            }
+            $receiptCode = generateDocCode('PN-CL');
+            $pdo->prepare(
+                "INSERT INTO stock_receipts
+                    (receipt_code, receipt_type, reference_doc, qc_inspection_id, warehouse_id,
+                     created_by, status, notes)
+                 VALUES (:code, 'DEFECTIVE_RETURN', :reference_doc, :qc_id, :warehouse_id,
+                         :created_by, 'PENDING', :notes)"
+            )->execute([
+                        'code' => $receiptCode,
+                        'reference_doc' => $record['record_code'],
+                        'qc_id' => $record['qc_inspection_id'],
+                        'warehouse_id' => $warehouseId,
+                        'created_by' => $userId,
+                        'notes' => 'Nhập hàng khách trả không đạt QC vào kho cách ly (lô ' . $record['lot_id'] . ').',
+                    ]);
+            $receiptId = (int) $pdo->lastInsertId();
+            $pdo->prepare(
+                'INSERT INTO stock_receipt_items
+                    (stock_receipt_id, product_id, lot_id, location_id, quantity, unit_price)
+                 VALUES (:receipt_id, :product_id, :lot_id, :location_id, :quantity, :unit_price)'
+            )->execute([
+                        'receipt_id' => $receiptId,
+                        'product_id' => $record['product_id'],
+                        'lot_id' => $record['lot_id'],
+                        'location_id' => $locationId,
+                        'quantity' => $quantity,
+                        'unit_price' => $unitCost,
+                    ]);
+            logStatusHistory($pdo, 'STOCK_RECEIPT', $receiptCode, null, 'PENDING', 'Kho');
+            logAudit($pdo, 'CREATE_QUARANTINE_RECEIPT', 'DEFECTIVE_RETURN', (string) $recordId, [
+                'receipt_code' => $receiptCode,
+                'quantity' => $quantity,
+            ]);
+            $pdo->commit();
+            $flashType = 'success';
+            $flashText = 'Đã tạo phiếu nhập kho cách ly ' . $receiptCode . ' chờ Quản lý kho duyệt tại Nhập thành phẩm.';
         } elseif ($action === 'create_defective_issue') {
             if (!$canManage && !hasRole(ROLE_STAFF)) {
                 throw new DomainException('Chỉ Nhân viên kho, Quản lý kho hoặc Ban Giám đốc được lập phiếu xuất xử lý hàng lỗi.');
@@ -459,24 +606,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 || (int) $stock['lot_id'] !== (int) $record['lot_id']
                 || $stock['warehouse_status'] !== 'ACTIVE' || (int) $stock['is_audit_locked'] === 1
                 || !in_array($stock['warehouse_type'], [$record['product_type'], 'DEFECTIVE_RETURN'], true)
+                || ($record['source_type'] === 'CUSTOMER_RETURN' && $stock['warehouse_type'] !== 'DEFECTIVE_RETURN')
                 || (int) $stock['location_status'] !== 1
                 || (float) $stock['quantity'] - (float) $stock['reserved_quantity'] + 0.0005 < $quantity
             ) {
                 throw new DomainException('Tồn khả dụng không khớp sản phẩm/lô hồ sơ hoặc kho đang khóa kiểm kê.');
             }
             assertWarehouseAccess((int) $stock['warehouse_id']);
-            $usedQuery = $pdo->prepare(
-                'SELECT COALESCE(SUM(quantity), 0)
-                 FROM defective_return_dispositions WHERE defective_return_id = :id'
-            );
-            $usedQuery->execute(['id' => $recordId]);
-            if (
-                (float) $usedQuery->fetchColumn()
-                + sumPendingDefectiveDispositionQuantity($pdo, (int) $recordId)
-                + $quantity
-                > (float) $record['quantity'] + 0.0005
-            ) {
-                throw new DomainException('Tổng phiếu xử lý đang chờ hoặc đã hoàn tất vượt số lượng hồ sơ.');
+            if ($stock['warehouse_type'] === 'DEFECTIVE_RETURN') {
+                // Issuing from KHL-01 is the final disposition of goods already moved/received into quarantine;
+                // do not count MOVE_TO_DEFECTIVE staging rows against final issue capacity.
+                $finalUsedQuery = $pdo->prepare(
+                    "SELECT COALESCE(SUM(quantity), 0)
+                     FROM defective_return_dispositions
+                     WHERE defective_return_id = :id
+                       AND disposition <> 'MOVE_TO_DEFECTIVE'"
+                );
+                $finalUsedQuery->execute(['id' => $recordId]);
+                $pendingIssuesQuery = $pdo->prepare(
+                    "SELECT COALESCE(SUM(ii.requested_quantity), 0)
+                     FROM stock_issues i
+                     JOIN stock_issue_items ii ON ii.stock_issue_id = i.id
+                     WHERE i.defective_return_id = :id
+                       AND i.status IN ('WAITING_APPROVAL', 'APPROVED')"
+                );
+                $pendingIssuesQuery->execute(['id' => $recordId]);
+                $pendingRestockQuery = $pdo->prepare(
+                    "SELECT COALESCE(SUM(ri.quantity), 0)
+                     FROM stock_receipts r
+                     JOIN stock_receipt_items ri ON ri.stock_receipt_id = r.id
+                     JOIN warehouses rw ON rw.id = r.warehouse_id
+                     WHERE r.receipt_type = 'DEFECTIVE_RETURN'
+                       AND rw.type = 'FINISHED_GOODS'
+                       AND r.reference_doc = :record_code
+                       AND r.status = 'PENDING'"
+                );
+                $pendingRestockQuery->execute(['record_code' => $record['record_code']]);
+                if (
+                    (float) $finalUsedQuery->fetchColumn()
+                    + (float) $pendingIssuesQuery->fetchColumn()
+                    + (float) $pendingRestockQuery->fetchColumn()
+                    + $quantity
+                    > (float) $record['quantity'] + 0.0005
+                ) {
+                    throw new DomainException('Tổng phiếu xuất xử lý vượt số lượng hồ sơ.');
+                }
+            } else {
+                $usedQuery = $pdo->prepare(
+                    'SELECT COALESCE(SUM(quantity), 0)
+                     FROM defective_return_dispositions WHERE defective_return_id = :id'
+                );
+                $usedQuery->execute(['id' => $recordId]);
+                if (
+                    (float) $usedQuery->fetchColumn()
+                    + sumPendingDefectiveDispositionQuantity($pdo, (int) $recordId)
+                    + $quantity
+                    > (float) $record['quantity'] + 0.0005
+                ) {
+                    throw new DomainException('Tổng phiếu xử lý đang chờ hoặc đã hoàn tất vượt số lượng hồ sơ.');
+                }
             }
 
             $issueCode = generateDocCode('PX-HL');
@@ -738,7 +926,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             $allocationsQuery->execute(['id' => $recordId]);
             $allocations = $allocationsQuery->fetchAll();
-            $allocatedQuantity = 0.0;
+            $finalAllocated = 0.0;
+            $movedAllocated = 0.0;
+            $khlIssuedAllocated = 0.0;
+            $issueWarehouseTypeQuery = $pdo->prepare(
+                "SELECT w.type
+                 FROM stock_issues i
+                 JOIN warehouses w ON w.id = i.warehouse_id
+                 WHERE i.issue_code = :document_code
+                 LIMIT 1"
+            );
             foreach ($allocations as $allocation) {
                 $documentQuantity = $findCompletedDocumentQuantity(
                     $pdo,
@@ -750,8 +947,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($documentQuantity + 0.0005 < (float) $allocation['quantity']) {
                     throw new DomainException('Chứng từ ' . $allocation['document_code'] . ' không còn chứng minh đủ lượng đã phân bổ.');
                 }
-                $allocatedQuantity += (float) $allocation['quantity'];
+                $qty = (float) $allocation['quantity'];
+                if ($allocation['disposition'] === 'MOVE_TO_DEFECTIVE') {
+                    $movedAllocated += $qty;
+                } else {
+                    $finalAllocated += $qty;
+                    if ($allocation['document_type'] === 'ISSUE') {
+                        $issueWarehouseTypeQuery->execute(['document_code' => $allocation['document_code']]);
+                        if ($issueWarehouseTypeQuery->fetchColumn() === 'DEFECTIVE_RETURN') {
+                            $khlIssuedAllocated += $qty;
+                        }
+                    }
+                }
             }
+            $allocatedQuantity = $finalAllocated + max(0.0, $movedAllocated - $khlIssuedAllocated);
             if (abs($allocatedQuantity - (float) $record['quantity']) > 0.0005) {
                 throw new DomainException('Chưa thể đóng: phải liên kết chứng từ đã hoàn tất cho toàn bộ số lượng '
                     . $record['quantity'] . '; hiện đã phân bổ ' . $allocatedQuantity . '.');
@@ -812,9 +1021,29 @@ if ($pdo instanceof PDO) {
            q.rejected_quantity,
 
            (
-               SELECT COALESCE(SUM(dd.quantity), 0)
-               FROM defective_return_dispositions dd
-               WHERE dd.defective_return_id = d.id
+               (
+                   SELECT COALESCE(SUM(dd.quantity), 0)
+                   FROM defective_return_dispositions dd
+                   WHERE dd.defective_return_id = d.id
+                     AND dd.disposition <> 'MOVE_TO_DEFECTIVE'
+               ) + GREATEST(
+                   0,
+                   (
+                       SELECT COALESCE(SUM(dd2.quantity), 0)
+                       FROM defective_return_dispositions dd2
+                       WHERE dd2.defective_return_id = d.id
+                         AND dd2.disposition = 'MOVE_TO_DEFECTIVE'
+                   ) - (
+                       SELECT COALESCE(SUM(dd3.quantity), 0)
+                       FROM defective_return_dispositions dd3
+                       JOIN stock_issues si3 ON si3.issue_code = dd3.document_code
+                       JOIN warehouses w3 ON w3.id = si3.warehouse_id
+                       WHERE dd3.defective_return_id = d.id
+                         AND dd3.document_type = 'ISSUE'
+                         AND dd3.disposition <> 'MOVE_TO_DEFECTIVE'
+                         AND w3.type = 'DEFECTIVE_RETURN'
+                   )
+               )
            ) AS allocated_quantity,
 
            (
@@ -822,11 +1051,28 @@ if ($pdo instanceof PDO) {
                FROM stock_receipts rr
                JOIN stock_receipt_items ri
                  ON ri.stock_receipt_id = rr.id
+               JOIN warehouses rw
+                 ON rw.id = rr.warehouse_id
                WHERE rr.receipt_type = 'DEFECTIVE_RETURN'
+                 AND rw.type = 'FINISHED_GOODS'
                  AND rr.reference_doc = d.record_code
                  AND rr.qc_inspection_id = d.qc_inspection_id
                  AND rr.status IN ('PENDING', 'RECEIVED')
            ) AS restock_created_quantity,
+
+           (
+               SELECT COALESCE(SUM(ri.quantity), 0)
+               FROM stock_receipts rr
+               JOIN stock_receipt_items ri
+                 ON ri.stock_receipt_id = rr.id
+               JOIN warehouses rw
+                 ON rw.id = rr.warehouse_id
+               WHERE rr.receipt_type = 'DEFECTIVE_RETURN'
+                 AND rw.type = 'DEFECTIVE_RETURN'
+                 AND rr.reference_doc = d.record_code
+                 AND rr.qc_inspection_id = d.qc_inspection_id
+                 AND rr.status IN ('PENDING', 'RECEIVED')
+           ) AS quarantine_created_quantity,
 
            cu.fullname AS creator,
            pu.fullname AS processor
@@ -951,6 +1197,7 @@ if ($pdo instanceof PDO) {
            i.product_id, i.lot_id,
            i.quantity - i.reserved_quantity AS available,
            w.code AS warehouse_code,
+           w.type AS warehouse_type,
            wl.location_code,
            l.lot_number,
            p.sku,
@@ -1079,6 +1326,9 @@ include __DIR__ . '/../../includes/navbar.php';
                                 $passedQuantity = (float) ($record['passed_quantity'] ?? 0);
                                 $restockCreatedQuantity = (float) $record['restock_created_quantity'];
                                 $restockRemaining = max(0, $passedQuantity - $restockCreatedQuantity);
+                                $rejectedQuantity = (float) ($record['rejected_quantity'] ?? 0);
+                                $quarantineCreatedQuantity = (float) ($record['quarantine_created_quantity'] ?? 0);
+                                $quarantineRemaining = max(0, $rejectedQuantity - $quarantineCreatedQuantity);
                                 ?>
                                 <?php if (
                                     $record['source_type'] === 'CUSTOMER_RETURN'
@@ -1124,10 +1374,69 @@ include __DIR__ . '/../../includes/navbar.php';
                                         </form>
                                     </details>
                                 <?php endif; ?>
+                                <?php if (
+                                    $record['source_type'] === 'CUSTOMER_RETURN'
+                                    && $quarantineRemaining > 0.0005
+                                    && $record['lot_id'] !== null
+                                    && (
+                                        $staffWarehouse === null
+                                        || (currentUser()['warehouse_type'] ?? '') === 'DEFECTIVE_RETURN'
+                                    )
+                                ): ?>
+                                    <details class="mb-1">
+                                        <summary class="btn btn-sm btn-outline-secondary">Nhập kho cách ly</summary>
+                                        <form method="post" class="border rounded p-2 mt-1 bg-white text-start">
+                                            <?= csrfField() ?><input type="hidden" name="action"
+                                                value="create_quarantine_receipt"><input type="hidden" name="record_id"
+                                                value="<?= (int) $record['id'] ?>">
+                                            <label class="form-label small">Kho cách ly</label>
+                                            <select class="form-select form-select-sm mb-1" name="warehouse_id" required>
+                                                <?php foreach ($warehouses as $warehouse):
+                                                    if ($warehouse['type'] !== 'DEFECTIVE_RETURN')
+                                                        continue; ?>
+                                                    <option value="<?= (int) $warehouse['id'] ?>">
+                                                        <?= wmsEsc($warehouse['code'] . ' · ' . $warehouse['name']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Vị trí kho cách ly</label>
+                                            <select class="form-select form-select-sm mb-1" name="location_id" required>
+                                                <option value="">-- Chọn vị trí --</option>
+                                                <?php foreach ($locations as $location):
+                                                    $isKhlLoc = false;
+                                                    foreach ($warehouses as $wOpt) {
+                                                        if ((int) $wOpt['id'] === (int) $location['warehouse_id'] && $wOpt['type'] === 'DEFECTIVE_RETURN') {
+                                                            $isKhlLoc = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if (!$isKhlLoc) continue; ?>
+                                                    <option value="<?= (int) $location['id'] ?>">
+                                                        <?= wmsEsc($location['location_code']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="form-label small">Số lượng lỗi cần nhập cách ly (tối đa:
+                                                <?= wmsEsc(number_format($quarantineRemaining, 0, '.', '')) ?>)</label>
+                                            <input class="form-control form-control-sm mb-2" type="number" name="quantity"
+                                                min="1" max="<?= wmsEsc(number_format($quarantineRemaining, 0, '.', '')) ?>"
+                                                step="1" required>
+                                            <button class="btn btn-sm btn-secondary">Tạo phiếu nhập cách ly</button>
+                                        </form>
+                                    </details>
+                                <?php endif; ?>
                                 <?php
                                 $matchingInventory = array_values(array_filter($inventoryPositions, static function (array $position) use ($record): bool {
-                                    return (int) $position['product_id'] === (int) $record['product_id']
-                                        && (int) $position['lot_id'] === (int) $record['lot_id'];
+                                    if (
+                                        (int) $position['product_id'] !== (int) $record['product_id']
+                                        || (int) $position['lot_id'] !== (int) $record['lot_id']
+                                    ) {
+                                        return false;
+                                    }
+                                    if ($record['source_type'] === 'CUSTOMER_RETURN') {
+                                        return ($position['warehouse_type'] ?? '') === 'DEFECTIVE_RETURN';
+                                    }
+                                    return true;
                                 }));
                                 ?>
                                 <?php if ($record['lot_id'] !== null && $matchingInventory !== []): ?>

@@ -314,24 +314,25 @@ CREATE TABLE `products` (
     `cost_price` DECIMAL(15,2) DEFAULT 0.00,
     `sale_price` DECIMAL(15,2) DEFAULT 0.00,
     `image_url` VARCHAR(255) NULL,
+    `storage_weight_kg` DECIMAL(12,3) NULL,
     `status` ENUM('ACTIVE', 'DISCONTINUED') DEFAULT 'ACTIVE',
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT INTO `products` (`id`, `sku`, `barcode`, `name`, `category_id`, `unit`, `type`, `min_stock`, `max_stock`, `cost_price`, `sale_price`, `status`) VALUES
-(1, 'NVL-SIRO-01', '893600001101', 'Đường tinh luyện sản xuất siro', 1, 'Kg', 'RAW_MATERIAL', 500, 10000, 22000.00, 0.00, 'ACTIVE'),
-(2, 'NVL-COCA-01', '893600001102', 'Nước cốt cô đặc hương Coca-Cola', 2, 'Kg', 'RAW_MATERIAL', 100, 2000, 180000.00, 0.00, 'ACTIVE'),
-(3, 'NVL-CO2-01', '893600001103', 'Khí CO₂ tinh khiết cấp thực phẩm', 3, 'Bình', 'RAW_MATERIAL', 20, 200, 950000.00, 0.00, 'ACTIVE'),
-(4, 'BB-PET-01', '893600001104', 'Phôi chai PET dùng cho nước giải khát', 4, 'Cái', 'RAW_MATERIAL', 5000, 100000, 1200.00, 0.00, 'ACTIVE'),
-(5, 'TP-COCA-500', '893600001201', 'Coca-Cola Original 500 ml (thùng 24 chai PET)', 5, 'Thùng', 'FINISHED_GOODS', 100, 3000, 85000.00, 120000.00, 'ACTIVE'),
-(6, 'NVL-GLUCOSE-02', '8992600000002', 'Siro glucose thực phẩm', 1, 'Kg', 'RAW_MATERIAL', 200, 100000, 28000.00, 0.00, 'ACTIVE'),
-(7, 'NVL-FLAVOR-02', '8992600000004', 'Hương liệu thực phẩm dùng cho nước giải khát', 2, 'Kg', 'RAW_MATERIAL', 50, 10000, 145000.00, 0.00, 'ACTIVE'),
-(8, 'NVL-CITRIC-02', '8992600000006', 'Axit citric thực phẩm điều chỉnh độ chua', 3, 'Kg', 'RAW_MATERIAL', 50, 10000, 42000.00, 0.00, 'ACTIVE'),
-(9, 'BB-CAP-02', '8992600000008', 'Nắp chai nhựa thực phẩm', 4, 'Cái', 'RAW_MATERIAL', 1000, 100000, 350.00, 0.00, 'ACTIVE'),
-(10, 'BB-LABEL-03', '8992600000009', 'Nhãn chai Coca-Cola', 4, 'Cái', 'RAW_MATERIAL', 1000, 100000, 250.00, 0.00, 'ACTIVE'),
-(11, 'BB-SHRINK-04', '8992600000010', 'Màng co đóng gói lốc nước giải khát', 4, 'Cái', 'RAW_MATERIAL', 500, 100000, 850.00, 0.00, 'ACTIVE'),
-(12, 'TP-COCA-330', '893600001202', 'Coca-Cola Original 330 ml (thùng 24 lon)', 5, 'Thùng', 'FINISHED_GOODS', 80, 2500, 95000.00, 138000.00, 'ACTIVE');
+INSERT INTO `products` (`id`, `sku`, `barcode`, `name`, `category_id`, `unit`, `type`, `min_stock`, `max_stock`, `cost_price`, `sale_price`, `storage_weight_kg`, `status`) VALUES
+(1, 'NVL-SIRO-01', '893600001101', 'Đường tinh luyện sản xuất siro', 1, 'Kg', 'RAW_MATERIAL', 500, 10000, 22000.00, 0.00, NULL, 'ACTIVE'),
+(2, 'NVL-COCA-01', '893600001102', 'Nước cốt cô đặc hương Coca-Cola', 2, 'Kg', 'RAW_MATERIAL', 100, 2000, 180000.00, 0.00, NULL, 'ACTIVE'),
+(3, 'NVL-CO2-01', '893600001103', 'Khí CO₂ tinh khiết cấp thực phẩm', 3, 'Bình', 'RAW_MATERIAL', 20, 200, 950000.00, 0.00, NULL, 'ACTIVE'),
+(4, 'BB-PET-01', '893600001104', 'Phôi chai PET dùng cho nước giải khát', 4, 'Cái', 'RAW_MATERIAL', 5000, 100000, 1200.00, 0.00, NULL, 'ACTIVE'),
+(5, 'TP-COCA-500', '893600001201', 'Coca-Cola Original 500 ml (thùng 24 chai PET)', 5, 'Thùng', 'FINISHED_GOODS', 100, 3000, 85000.00, 120000.00, 13.000, 'ACTIVE'),
+(6, 'NVL-GLUCOSE-02', '8992600000002', 'Siro glucose thực phẩm', 1, 'Kg', 'RAW_MATERIAL', 200, 100000, 28000.00, 0.00, NULL, 'ACTIVE'),
+(7, 'NVL-FLAVOR-02', '8992600000004', 'Hương liệu thực phẩm dùng cho nước giải khát', 2, 'Kg', 'RAW_MATERIAL', 50, 10000, 145000.00, 0.00, NULL, 'ACTIVE'),
+(8, 'NVL-CITRIC-02', '8992600000006', 'Axit citric thực phẩm điều chỉnh độ chua', 3, 'Kg', 'RAW_MATERIAL', 50, 10000, 42000.00, 0.00, NULL, 'ACTIVE'),
+(9, 'BB-CAP-02', '8992600000008', 'Nắp chai nhựa thực phẩm', 4, 'Cái', 'RAW_MATERIAL', 1000, 100000, 350.00, 0.00, NULL, 'ACTIVE'),
+(10, 'BB-LABEL-03', '8992600000009', 'Nhãn chai Coca-Cola', 4, 'Cái', 'RAW_MATERIAL', 1000, 100000, 250.00, 0.00, NULL, 'ACTIVE'),
+(11, 'BB-SHRINK-04', '8992600000010', 'Màng co đóng gói lốc nước giải khát', 4, 'Cái', 'RAW_MATERIAL', 500, 100000, 850.00, 0.00, NULL, 'ACTIVE'),
+(12, 'TP-COCA-330', '893600001202', 'Coca-Cola Original 330 ml (thùng 24 lon)', 5, 'Thùng', 'FINISHED_GOODS', 80, 2500, 95000.00, 138000.00, 9.000, 'ACTIVE');
 
 -- ------------------------------------------------------------------------------
 -- 4. LÔ HÀNG & TỒN KHO THỰC TẾ (FR-03, FR-12, FR-13 - FEFO/FIFO)
@@ -532,7 +533,7 @@ CREATE TABLE `purchase_orders` (
     `created_by` INT NOT NULL,
     `order_date` DATE NOT NULL,
     `expected_delivery` DATE NULL,
-    `status` ENUM('PENDING', 'QC_INSPECTING', 'APPROVED_FOR_RECEIPT', 'COMPLETED', 'CANCELLED') DEFAULT 'PENDING',
+    `status` ENUM('PENDING', 'APPROVED', 'QC_INSPECTING', 'APPROVED_FOR_RECEIPT', 'COMPLETED', 'CANCELLED') DEFAULT 'PENDING',
     `total_amount` DECIMAL(15,2) DEFAULT 0.00,
     `notes` TEXT NULL,
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -655,7 +656,7 @@ CREATE TABLE `qc_requests` (
 
 INSERT INTO `qc_requests` (`id`, `request_code`, `request_type`, `reference_code`, `lot_id`, `expected_quantity`, `status`, `requested_by`) VALUES
 (1, 'YC-QC-001', 'INCOMING_MATERIAL', 'PO-CHO-NHAP-20261201-01', 13, 800, 'COMPLETED', 3),
-(2, 'YC-QC-002', 'PRODUCTION_OUTPUT', 'KHSX-20261201-002', 14, 50, 'PENDING', 3);
+(2, 'YC-QC-002', 'PRODUCTION_OUTPUT', 'YCN-TP-2026-001', 14, 50, 'PENDING', 3);
 
 CREATE TABLE `qc_criteria` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,

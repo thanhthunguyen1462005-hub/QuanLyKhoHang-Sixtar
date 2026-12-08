@@ -3864,8 +3864,13 @@ include __DIR__ . '/../../includes/navbar.php';
                         </td>
                         <td><?= wmsEsc($position['location_code']) ?></td>
                         <td class="fw-bold text-success">
-                            <?= wmsEsc(number_format((float)$position['stock_quantity'], 0, '.', '')) ?>
+                            <?= wmsEsc(number_format((float)$position['available'], 0, '.', '')) ?>
                             <?= wmsEsc($position['unit']) ?>
+                            <?php if ((float)$position['stock_quantity'] > (float)$position['available'] + 0.0005): ?>
+                                <div class="small text-muted fw-normal">
+                                    Tồn: <?= wmsEsc(number_format((float)$position['stock_quantity'], 0, '.', '')) ?>
+                                </div>
+                            <?php endif; ?>
                         </td>
 
                         <td style="min-width:140px">

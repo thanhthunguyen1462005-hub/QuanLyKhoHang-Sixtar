@@ -560,12 +560,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         || $manufactured > date('Y-m-d')
                         || $expires <= $manufactured
                         || $deliveredQuantity === null
-                        
                     ) {
                         throw new DomainException(
                             'Kiểm tra mã lô, ngày sản xuất, hạn sử dụng và số lượng giao của '
                             . $item['sku']
                             . '. Số lượng giao phải lớn hơn 0.'
+                        );
+                    }
+
+                    if ($deliveredQuantity > $remainingQuantity + 0.0005) {
+                        throw new DomainException(
+                            'Số lượng giao của ' . $item['sku']
+                            . ' vượt quá số lượng đặt mua còn lại ('
+                            . number_format($remainingQuantity, 0, '.', '') . ').'
                         );
                     }
 
@@ -1219,7 +1226,22 @@ if ($pdo instanceof PDO) {
                 u.fullname AS creator,
                 COUNT(DISTINCT pi.id) AS line_count,
                 COALESCE(SUM(pi.ordered_qty), 0) AS ordered_qty,
-                COALESCE(SUM(pi.received_qty), 0) AS received_qty
+                COALESCE(SUM(pi.received_qty), 0) AS received_qty,
+                (
+                    SELECT COUNT(*)
+                    FROM qc_requests qr
+                    WHERE qr.request_type = \'INCOMING_MATERIAL\'
+                      AND qr.reference_code = po.po_code
+                      AND qr.status = \'PENDING\'
+                ) AS pending_qc_count,
+                (
+                    SELECT COUNT(*)
+                    FROM qc_inspections qi
+                    WHERE qi.inspection_type = \'INCOMING_MATERIAL\'
+                      AND qi.reference_code = po.po_code
+                      AND qi.approval_status = \'APPROVED\'
+                      AND qi.result = \'REJECTED\'
+                ) AS rejected_qc_count
              FROM purchase_orders po
              JOIN suppliers s
                 ON s.id = po.supplier_id
@@ -2316,6 +2338,14 @@ document.addEventListener('click', function(e) {
 
                                     
 
+                                <?php elseif ((int) ($order['pending_qc_count'] ?? 0) === 0 && (int) ($order['rejected_qc_count'] ?? 0) > 0): ?>
+
+                                    <div class="small text-danger mb-1">
+
+                                        Tất cả lô đã được QA/QC đánh giá KHÔNG ĐẠT — bấm Từ chối để hủy PO.
+
+                                    </div>
+
                                 <?php else: ?>
 
                                     <div class="small text-muted">
@@ -2358,11 +2388,19 @@ document.addEventListener('click', function(e) {
                                 $order['status'] === 'APPROVED_FOR_RECEIPT'
                             ): ?>
 
-                                <a class="btn btn-sm btn-outline-primary" href="<?= BASE_URL ?>/pages/receipts/?type=raw">
+                                <?php if (canAccessPage('receipts_raw')): ?>
 
-                                    Phiếu nhập
+                                    <a class="btn btn-sm btn-outline-primary" href="<?= BASE_URL ?>/pages/receipts/?type=raw">
 
-                                </a>
+                                        Phiếu nhập
+
+                                    </a>
+
+                                <?php else: ?>
+
+                                    <span class="text-muted small">Đã chỉ định kho</span>
+
+                                <?php endif; ?>
 
                             <?php elseif (
                                 $order['status'] === 'COMPLETED'
