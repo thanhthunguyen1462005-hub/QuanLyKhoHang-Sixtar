@@ -1,0 +1,8 @@
+.*
+config/database.local.php
+config/*.pem
+database/
+*.md
+*.docx
+Dockerfile
+.dockerignore
