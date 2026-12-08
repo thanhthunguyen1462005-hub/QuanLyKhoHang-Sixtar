@@ -24,4 +24,4 @@ RUN rm -f /var/www/html/config/database.local.php /var/www/html/config/*.pem \
 
 EXPOSE 80
 
-CMD ["sh", "-c", "export PORT=${PORT:-80}; exec apache2-foreground"]
+CMD ["sh", "-c", "export PORT=${PORT:-80}; if [ -n \"$DB_SSL_CA\" ] && [ -f \"$DB_SSL_CA\" ]; then cat \"$DB_SSL_CA\" > /tmp/db-ca.pem && printf '\\n' >> /tmp/db-ca.pem && (chown root:www-data /tmp/db-ca.pem && chmod 0640 /tmp/db-ca.pem || chmod 0644 /tmp/db-ca.pem) && export DB_SSL_CA=/tmp/db-ca.pem; fi; exec apache2-foreground"]

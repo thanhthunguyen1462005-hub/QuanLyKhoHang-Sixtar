@@ -74,6 +74,9 @@ class Database
                 if (DB_SSL_CA !== '') {
                     if (!is_file(DB_SSL_CA)) {
                         error_log("Database SSL CA file not found: " . DB_SSL_CA);
+                    } elseif (!is_readable(DB_SSL_CA)) {
+                        error_log("Database SSL CA file is not readable: " . DB_SSL_CA);
+                        return null;
                     } elseif (defined('PDO::MYSQL_ATTR_SSL_CA')) {
                         $options[PDO::MYSQL_ATTR_SSL_CA] = DB_SSL_CA;
                         if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
@@ -94,7 +97,18 @@ class Database
                 }
             } catch (PDOException $e) {
                 // Ghi nhận lỗi nhưng không crash nếu nhóm chưa kịp import DB
-                error_log("Database connection failed: " . $e->getMessage());
+                $sslDiag = sprintf(
+                    'host=%s port=%d ssl_ca=%s exists=%s readable=%s size=%s verify=%s openssl=%s',
+                    DB_HOST,
+                    DB_PORT,
+                    DB_SSL_CA !== '' ? DB_SSL_CA : 'none',
+                    DB_SSL_CA !== '' && is_file(DB_SSL_CA) ? 'yes' : 'no',
+                    DB_SSL_CA !== '' && is_readable(DB_SSL_CA) ? 'yes' : 'no',
+                    DB_SSL_CA !== '' && is_readable(DB_SSL_CA) ? (string) @filesize(DB_SSL_CA) : 'n/a',
+                    DB_SSL_VERIFY ? 'true' : 'false',
+                    extension_loaded('openssl') ? 'yes' : 'no'
+                );
+                error_log("Database connection failed: " . $e->getMessage() . " [" . $sslDiag . "]");
                 return null;
             }
         }
